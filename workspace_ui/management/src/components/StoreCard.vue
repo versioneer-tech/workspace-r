@@ -19,7 +19,7 @@
               <span class="text-weight-medium">{{ store.name }}</span>
               <q-badge outline color="grey-8">{{ storeTypeLabel(store.type) }}</q-badge>
               <q-badge v-if="store.storage" outline color="grey-8">{{ store.storage }}</q-badge>
-              <q-badge v-if="store.backup_storage" outline color="grey-8">Backup {{ store.backup_storage }}</q-badge>
+              <q-badge v-if="store.backups" outline color="grey-8">Backups enabled</q-badge>
             </div>
             <div v-if="store.instance" class="text-caption text-grey-7">Instance: {{ store.instance }}</div>
           </q-item-section>
@@ -37,9 +37,9 @@
 </template>
 
 <script setup lang="ts">
-import type { Connection, Store } from 'src/models/models'
-import { connectionsForStore, storeTypeLabel } from 'src/services/dashboardConnections'
-import ConnectionList from 'src/components/ConnectionList.vue'
+import type { Connection, Store } from '@/models/models'
+import { connectionsForStore, storeTypeLabel } from '@/services/dashboardConnections'
+import ConnectionList from '@/components/ConnectionList.vue'
 defineProps<{ stores: Store[]; connections: Connection[]; workspaceName: string; canReadCredentials: boolean }>()
 </script>
 

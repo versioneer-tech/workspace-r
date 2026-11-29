@@ -14,11 +14,9 @@ export const workspaceData = {
   },
   datalab: {
     available: true,
-    available_store_types: ['database', 'document', 'cache'],
+    available_store_types: ['database', 'cache'],
     memberships: [{ member: 'alice', role: 'owner' }],
-    stores: [{ name: 'analytics', type: 'database', instance: 'pg0', storage: '1Gi' }],
-    sessions: [{ name: 'default', state: 'started', ready: true, url: 'https://session.example.org' }],
-    max_sessions: 3,
+    stores: [{ name: 'pg0', type: 'database', instance: 'pg0', names: ['analytics'] }],
     connections: [s3, {
       name: 'pg0', type: 'postgres', ready: true,
       secret_ref: { name: 'ws-alice-postgres', namespace: 'workspace' },
@@ -30,11 +28,11 @@ export const workspaceData = {
   user: {
     name: 'alice',
     permissions: [
-      'VIEW_BUCKETS', 'VIEW_CONNECTION_CREDENTIALS', 'VIEW_OAUTH2_CREDENTIALS',
-      'VIEW_MEMBERS', 'VIEW_STORES', 'VIEW_SESSIONS',
-      'MANAGE_BUCKETS', 'MANAGE_MEMBERS', 'MANAGE_STORES', 'MANAGE_SESSIONS',
+      'VIEW_BUCKETS', 'VIEW_CONNECTION_CREDENTIALS',
+      'VIEW_MEMBERS', 'VIEW_STORES',
+      'MANAGE_BUCKETS', 'MANAGE_MEMBERS', 'MANAGE_STORES',
     ],
   },
 };
 
-export const endpointsData = [{ id: 'Datalab (default)', url: workspaceData.datalab.sessions[0].url }];
+export const endpointsData = [];

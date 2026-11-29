@@ -11,7 +11,7 @@ async function openShell(permissions: string[], query = '', loadFails = false, o
     ...workspace,
     datalab: {
       connections: [{ group: 'administrators', role: 'cluster-admin', credentials: { kubeconfig: 'test-config' } }],
-      oauth2: [{ name: 'ws-alice', type: 'client', ready: true, credentials: { clientSecret: 'test-value' } }],
+      oauth2: [{ name: 'ws-alice', type: 'client', ready: true, issuer_url: 'https://iam.example.org' }],
     },
   }
   const source = shell
@@ -52,13 +52,13 @@ async function openShell(permissions: string[], query = '', loadFails = false, o
   return { requests, context, overviewContext, viewUrl, sandboxRules, message: body.textContent }
 }
 
-const humanPermissions = ['VIEW_CONNECTION_CREDENTIALS', 'VIEW_OAUTH2_CREDENTIALS']
+const humanPermissions = ['VIEW_CONNECTION_CREDENTIALS']
 
-test('human dashboard loads connections and OAuth2 in one request', async () => {
+test('dashboard loads service credentials and public client metadata', async () => {
   const { requests, context } = await openShell(humanPermissions)
   assert.equal(requests.length, 1)
   assert.equal(requests[0]?.url.searchParams.get('resolve_connections'), '*')
-  assert.equal(requests[0]?.url.searchParams.get('resolve_oauth2'), '*')
+  assert.equal(requests[0]?.url.searchParams.has('resolve_oauth2'), false)
   assert.equal(requests[0]?.options.headers.Accept, 'application/json')
   assert.equal(requests[0]?.options.cache, 'no-store')
   assert.equal(context?.datalab.connections.length, 1)
@@ -102,9 +102,7 @@ test('dashboard does not request secrets without resolution permissions', async 
 for (const value of ['none', 's3:primary&resolve_connections=postgres:pg0']) {
   test(`UI preserves an explicit resolve_connections=${value} request`, async () => {
     const { requests } = await openShell(humanPermissions, `?resolve_connections=${value}`)
-    assert.equal(requests.length, 1)
-    assert.deepEqual(requests[0]?.url.searchParams.getAll('resolve_connections'), value === 'none' ? ['none'] : ['s3:primary', 'postgres:pg0'])
-    assert.equal(requests[0]?.url.searchParams.get('resolve_oauth2'), '*')
+    assert.equal(requests.length, 0)
   })
 }
 

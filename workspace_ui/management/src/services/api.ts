@@ -1,6 +1,6 @@
 import axios from 'axios'
-import type { VClusterGroup, VClusterGroupCreate } from 'src/models/models'
-import type { Bucket, BucketNew, Membership, SessionCreate, SessionState, Store, Workspace, WorkspaceEdit, WorkspaceSession } from 'src/models/models'
+import type { VClusterGroup, VClusterGroupCreate, Volume, VolumeBinding, VolumeCreate } from '@/models/models'
+import type { Bucket, BucketNew, Membership, Store, Workspace, WorkspaceEdit } from '@/models/models'
 
 export function saveMembers(workspaceName: string, memberships: Membership[]) {
   return saveWorkspace(workspaceName, { add_memberships: memberships })
@@ -8,7 +8,9 @@ export function saveMembers(workspaceName: string, memberships: Membership[]) {
 
 export function saveStores(workspaceName: string, stores: Store[]) {
   return saveWorkspace(workspaceName, {
-    add_stores: stores.map(({ name, type, storage, backup_storage }) => ({ name, type, storage, backup_storage })),
+    add_stores: stores.map(({ name, type, storage, names, backups }) => ({
+      name, type, storage, names: names ?? ['default'], backups: backups ?? false,
+    })),
   })
 }
 
@@ -25,23 +27,6 @@ async function saveWorkspace(workspaceName: string, update: Partial<WorkspaceEdi
   return response.data
 }
 
-export async function createSession(workspaceName: string, session: SessionCreate) {
-  const response = await axios.post<WorkspaceSession>(`/workspaces/${encodeURIComponent(workspaceName)}/sessions`, session)
-  return response.data
-}
-
-export async function updateSessionState(workspaceName: string, sessionName: string, state: SessionState) {
-  const response = await axios.patch<WorkspaceSession>(
-    `/workspaces/${encodeURIComponent(workspaceName)}/sessions/${encodeURIComponent(sessionName)}`,
-    { state },
-  )
-  return response.data
-}
-
-export async function deleteSession(workspaceName: string, sessionName: string): Promise<void> {
-  await axios.delete(`/workspaces/${encodeURIComponent(workspaceName)}/sessions/${encodeURIComponent(sessionName)}`)
-}
-
 export async function createVClusterGroup(workspaceName: string, instance: string, group: VClusterGroupCreate): Promise<VClusterGroup> {
   const response = await axios.post<VClusterGroup>(
     `/workspaces/${encodeURIComponent(workspaceName)}/vclusters/${encodeURIComponent(instance)}/groups`, group,
@@ -55,4 +40,20 @@ export async function getWorkspaceForManagement(workspaceName: string): Promise<
     headers: { Accept: 'application/json' },
   })
   return response.data
+}
+
+export async function createVolume(workspace: string, volume: VolumeCreate): Promise<Volume> {
+  const response = await axios.post<Volume>(`/workspaces/${encodeURIComponent(workspace)}/volumes`, volume)
+  return response.data
+}
+
+export async function createVolumeBinding(workspace: string, instance: string, binding: VolumeBinding): Promise<VolumeBinding> {
+  const response = await axios.post<VolumeBinding>(
+    `/workspaces/${encodeURIComponent(workspace)}/vclusters/${encodeURIComponent(instance)}/volume-bindings`, binding,
+  )
+  return response.data
+}
+
+export async function removeVolumeBinding(workspace: string, instance: string, name: string): Promise<void> {
+  await axios.delete(`/workspaces/${encodeURIComponent(workspace)}/vclusters/${encodeURIComponent(instance)}/volume-bindings/${encodeURIComponent(name)}`)
 }

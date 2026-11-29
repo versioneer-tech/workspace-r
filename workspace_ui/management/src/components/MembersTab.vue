@@ -83,10 +83,10 @@
 import {computed, ref, watch} from 'vue'
 import type {QTable, QTableColumn} from 'quasar'
 import {useQuasar} from 'quasar'
-import type {Membership} from 'src/models/models'
-import {formatDate, scrollToAndFocusLastRow} from 'src/services/common'
-import {saveMembers} from 'src/services/api'
-import {useUserStore} from 'stores/userStore'
+import type {Membership} from '@/models/models'
+import {formatDate, scrollToAndFocusLastRow} from '@/services/common'
+import {saveMembers} from '@/services/api'
+import {useUserStore} from '@/stores/userStore'
 
 const props = defineProps<{
   workspaceName: string,

@@ -28,8 +28,8 @@
 </template>
 
 <script setup lang="ts">
-import type { BucketNew, Connection } from 'src/models/models'
-import ConnectionList from 'src/components/ConnectionList.vue'
+import type { BucketNew, Connection } from '@/models/models'
+import ConnectionList from '@/components/ConnectionList.vue'
 defineProps<{ buckets: BucketNew[]; connections: Connection[]; workspaceName: string; canReadCredentials: boolean }>()
 </script>
 

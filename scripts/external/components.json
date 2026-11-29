@@ -1,0 +1,14 @@
+[
+  {
+    "url": "https://cdn.jsdelivr.net/npm/@luigi-project/core@2.33.0/luigi.css",
+    "sha384": "sha384-nbnOOLRKglmGmSLeS6DkSfQy7XvZHS11gpcNwJd/S/NVVgEj4pdGStcl/IKKVZx2",
+    "component": "@luigi-project/core",
+    "version": "2.33.0"
+  },
+  {
+    "url": "https://cdn.jsdelivr.net/npm/@luigi-project/core@2.33.0/luigi.js",
+    "sha384": "sha384-8LyBQmC3YusVo3LR819U/QhkCaRONDi+sS6x6lgmBPp0RfFvONWcnzvzvz9WvwYf",
+    "component": "@luigi-project/core",
+    "version": "2.33.0"
+  }
+]

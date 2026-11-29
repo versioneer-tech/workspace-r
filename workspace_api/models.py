@@ -31,64 +31,53 @@ class BucketLifecycleRuleMode(enum.StrEnum):
 
 class UserPermission(enum.StrEnum):
     VIEW_CONNECTION_CREDENTIALS = "VIEW_CONNECTION_CREDENTIALS"
-    VIEW_OAUTH2_CREDENTIALS = "VIEW_OAUTH2_CREDENTIALS"
     VIEW_MEMBERS = "VIEW_MEMBERS"
     VIEW_BUCKETS = "VIEW_BUCKETS"
     VIEW_STORES = "VIEW_STORES"
-    VIEW_SESSIONS = "VIEW_SESSIONS"
     VIEW_VCLUSTERS = "VIEW_VCLUSTERS"
+    VIEW_VOLUMES = "VIEW_VOLUMES"
     ISSUE_TOKENS = "ISSUE_TOKENS"
     MANAGE_MEMBERS = "MANAGE_MEMBERS"
     MANAGE_BUCKETS = "MANAGE_BUCKETS"
     MANAGE_STORES = "MANAGE_STORES"
-    MANAGE_SESSIONS = "MANAGE_SESSIONS"
     MANAGE_VCLUSTERS = "MANAGE_VCLUSTERS"
+    MANAGE_VOLUMES = "MANAGE_VOLUMES"
 
 
 class StoreType(enum.StrEnum):
     DATABASE = "database"
     CACHE = "cache"
-    DOCUMENT = "document"
-
-
-class SessionState(enum.StrEnum):
-    STARTED = "started"
-    STOPPED = "stopped"
 
 
 RESOURCE_NAME_PATTERN = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
 RESOURCE_NAME_ERROR = "Use 1-30 lowercase letters, digits, or hyphens; start and end with a letter or digit."
 
-SESSION_NAME_PATTERN = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
-
 
 ROLE_TO_PERMISSIONS: dict[str, set[UserPermission]] = {
     "ws_access": {
         UserPermission.VIEW_CONNECTION_CREDENTIALS,
-        UserPermission.VIEW_OAUTH2_CREDENTIALS,
         UserPermission.VIEW_MEMBERS,
         UserPermission.VIEW_BUCKETS,
         UserPermission.VIEW_STORES,
-        UserPermission.VIEW_SESSIONS,
         UserPermission.VIEW_VCLUSTERS,
+        UserPermission.VIEW_VOLUMES,
     },
     "ws_api": {
         UserPermission.VIEW_CONNECTION_CREDENTIALS,
     },
     "ws_admin": {
         UserPermission.VIEW_CONNECTION_CREDENTIALS,
-        UserPermission.VIEW_OAUTH2_CREDENTIALS,
         UserPermission.VIEW_MEMBERS,
         UserPermission.VIEW_BUCKETS,
         UserPermission.VIEW_STORES,
-        UserPermission.VIEW_SESSIONS,
         UserPermission.VIEW_VCLUSTERS,
+        UserPermission.VIEW_VOLUMES,
         UserPermission.ISSUE_TOKENS,
         UserPermission.MANAGE_MEMBERS,
         UserPermission.MANAGE_BUCKETS,
         UserPermission.MANAGE_STORES,
-        UserPermission.MANAGE_SESSIONS,
         UserPermission.MANAGE_VCLUSTERS,
+        UserPermission.MANAGE_VOLUMES,
     },
 }
 
@@ -162,14 +151,6 @@ def validate_resource_name(value: str) -> str:
     return value
 
 
-def _validate_session_name(v: str) -> str:
-    v2 = _strip_required_string(v).lower()
-    if not re.fullmatch(SESSION_NAME_PATTERN, v2):
-        msg = "Invalid session name."
-        raise ValueError(msg)
-    return v2
-
-
 def _strip_required_string(v: Any) -> str:
     v2 = (v or "").strip()
     if not v2:
@@ -186,7 +167,7 @@ class Membership(BaseModel):
     member: str = Field(..., description="The username of the member.")
     role: MembershipRole = Field(..., description="The role of the member.")
     creation_timestamp: datetime | None = Field(
-        None,
+        default=None,
         description="When the membership was created (UTC, RFC3339).",
     )
 
@@ -212,7 +193,7 @@ class CredentialReference(BaseModel):
     name: str
     type: str
     ready: bool
-    secret_ref: ConnectionSecretRef
+    secret_ref: ConnectionSecretRef | None = None
     credentials: dict[str, str] | None = Field(None, repr=False)
     resolution_error: str | None = None
 
@@ -226,26 +207,45 @@ class Connection(CredentialReference):
     group: str | None = None
     target_namespace: str | None = None
     role: str | None = None
+    names: list[str] = Field(default_factory=list)
+    scope: str | None = Field(None, description="Optional OAuth scope for an S3 export.")
+    bucket: str | None = Field(None, description="Virtual bucket of an S3 export.")
+    expiration: datetime | None = Field(None, description="Expiration of proxy session credentials (UTC, RFC3339).")
 
 
-class OAuth2Connection(CredentialReference):
-    """OAuth2 client metadata and optional resolved credentials."""
+class OAuth2Connection(BaseModel):
+    """Public OAuth2 client metadata. Client secrets remain on the server."""
 
+    name: str = Field(..., description="Public OAuth2 client ID.")
+    type: str
+    ready: bool
     issuer_url: str
+
+
+class OAuth2Client(OAuth2Connection):
+    """Server-side client reference for token requests."""
+
+    secret_ref: ConnectionSecretRef = Field(exclude=True, repr=False)
 
 
 class Store(BaseModel):
     """A provider-datalab store belonging to a workspace."""
 
-    model_config = ConfigDict(json_schema_extra={"description": "Workspace store entry."})
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"description": "Workspace store entry."})
 
-    name: str = Field(..., description="The name of the store.")
+    name: str = Field(..., min_length=1, max_length=63, pattern=r"^[a-z]([-a-z0-9]*[a-z0-9])?$", description="Store instance name.")
     type: StoreType = Field(..., description="The kind of backing store.")
     instance: str | None = Field(default=None, description="Provider instance that holds this store.", json_schema_extra={"readOnly": True})
-    storage: str | None = Field(None, description="Persistent storage size as a Kubernetes quantity.")
-    backup_storage: str | None = Field(None, description="Backup storage size for database stores.")
+    storage: str | None = Field(default=None, description="Persistent storage size as a Kubernetes quantity.")
+    names: list[str] = Field(
+        default_factory=lambda: ["default"],
+        min_length=1,
+        max_length=100,
+        description="PostgreSQL database names or Valkey key prefixes. All names share instance credentials.",
+    )
+    backups: bool = Field(default=False, description="Enable provider-managed CSI snapshot backups.")
     creation_timestamp: datetime | None = Field(
-        None,
+        default=None,
         description="When the store was created (UTC, RFC3339).",
     )
 
@@ -254,7 +254,7 @@ class Store(BaseModel):
     def _strip_name(cls, v: Any) -> str:
         return _strip_required_string(v)
 
-    @field_validator("storage", "backup_storage", mode="before")
+    @field_validator("storage", mode="before")
     @classmethod
     def _strip_optional_strings(cls, v: Any) -> str | None:
         if v is None:
@@ -262,59 +262,18 @@ class Store(BaseModel):
         v2 = str(v).strip()
         return v2 or None
 
+    @field_validator("names")
+    @classmethod
+    def _store_names(cls, values: list[str]) -> list[str]:
+        if any(not value.strip() for value in values):
+            message = "Store names must not be empty"
+            raise ValueError(message)
+        return list(dict.fromkeys(values))
+
     @field_validator("creation_timestamp", mode="after")
     @classmethod
     def _ts_utc(cls, v: datetime | None) -> datetime | None:
         return _coerce_utc(v)
-
-
-class Session(BaseModel):
-    """A session declared or published by Provider Datalab."""
-
-    model_config = ConfigDict(json_schema_extra={"description": "Workspace session entry."})
-
-    name: str = Field(..., description="The session name.")
-    state: SessionState = Field(SessionState.STOPPED, description="Desired state, or published state for a session without a declaration.")
-    url: str | None = Field(None, description="Published URL when the session has one.")
-    ready: bool = Field(False, description="Whether the provider reports a usable session URL.")
-    phase: str | None = None
-    message: str | None = None
-    pvc_size: str | None = Field(default=None, description="Published persistent session storage request as a Kubernetes quantity.")
-
-    @field_validator("name", mode="before")
-    @classmethod
-    def _strip_name(cls, v: Any) -> str:
-        return _validate_session_name(v)
-
-    @field_validator("url", mode="before")
-    @classmethod
-    def _strip_url(cls, v: Any) -> str | None:
-        if v is None:
-            return None
-        v2 = str(v).strip()
-        return v2 or None
-
-
-class SessionCreate(BaseModel):
-    """Payload for creating a session."""
-
-    model_config = ConfigDict(json_schema_extra={"description": "Session create request."})
-
-    name: str = Field(..., min_length=1, max_length=30, pattern=RESOURCE_NAME_PATTERN, description="The session name.")
-    state: SessionState = Field(SessionState.STOPPED, description="Initial session state.")
-
-    @field_validator("name", mode="before")
-    @classmethod
-    def _strip_name(cls, v: Any) -> str:
-        return validate_resource_name(_strip_required_string(v))
-
-
-class SessionStateUpdate(BaseModel):
-    """Payload for changing a session state."""
-
-    model_config = ConfigDict(json_schema_extra={"description": "Session state update request."})
-
-    state: SessionState = Field(..., description="Desired session state.")
 
 
 class BucketLifecycleRule(BaseModel):
@@ -399,7 +358,7 @@ class Bucket(BaseModel):
         description="Optional lifecycle rules for objects in this bucket.",
     )
     creation_timestamp: datetime | None = Field(
-        None,
+        default=None,
         description="When the bucket was created (UTC, RFC3339).",
     )
 
@@ -575,14 +534,16 @@ class WorkspaceEdit(BaseModel):
     @field_validator("add_stores")
     @classmethod
     def _dedup_stores(cls, v: list[Store]) -> list[Store]:
-        seen: set[tuple[StoreType, str]] = set()
+        seen: dict[str, StoreType] = {}
         out: list[Store] = []
         for s in v or []:
             validate_resource_name(s.name)
-            key = (s.type, s.name)
-            if key in seen:
+            if s.name in seen:
+                if seen[s.name] != s.type:
+                    message = "Store instance names must be unique across types"
+                    raise ValueError(message)
                 continue
-            seen.add(key)
+            seen[s.name] = s.type
             out.append(s)
         return out
 
@@ -606,9 +567,11 @@ class Credentials(BaseModel):
 
     bucketname: str = Field(..., description="The name of the S3 bucket.")
     access: str = Field(..., description="The access key for the S3 storage.")
-    secret: str = Field(..., description="The secret key for the S3 storage.")
+    secret: str = Field(..., repr=False, description="The secret key for the S3 storage.")
     endpoint: str = Field(..., description="The S3 API endpoint URL.")
     region: str = Field(..., description="The S3 region.")
+    session_token: str | None = Field(None, repr=False, description="Caller access token for the S3 proxy.")
+    expiration: datetime | None = Field(None, description="Expiration of proxy session credentials (UTC, RFC3339).")
 
     @field_validator("bucketname", "access", "secret", "endpoint", "region", mode="before")
     @classmethod
@@ -677,11 +640,63 @@ class VClusterGroupCreate(BaseModel):
         return value
 
 
+class VolumeTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    namespace: str = Field(..., min_length=1, max_length=63, pattern=r"^[a-z]([a-z0-9-]*[a-z0-9])?$")
+    name: str = Field(..., min_length=1, max_length=63, pattern=r"^[a-z]([a-z0-9-]*[a-z0-9])?$")
+
+    @field_validator("namespace")
+    @classmethod
+    def _workload_namespace(cls, value: str) -> str:
+        if value.startswith("kube-"):
+            message = "Use a workload namespace"
+            raise ValueError(message)
+        return value
+
+
+class VolumeBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=1, max_length=40, pattern=r"^[a-z]([a-z0-9-]*[a-z0-9])?$")
+    target: VolumeTarget
+
+
+class VolumeBindingLocation(BaseModel):
+    instance: str
+    target: VolumeTarget
+
+
+class VolumeCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=1, max_length=30, pattern=r"^[a-z]([a-z0-9-]*[a-z0-9])?$")
+    storage: str = Field(..., pattern=r"^[1-9][0-9]*(Mi|Gi|Ti)$")
+    backups: bool = False
+
+
+class VolumeBackup(BaseModel):
+    ready_snapshots: int = 0
+    last_successful_time: str | None = None
+
+
+class Volume(BaseModel):
+    name: str
+    storage: str | None = None
+    backups: bool | None = None
+    phase: Literal["Pending", "Bound", "Lost"] | None = None
+    backup: VolumeBackup | None = None
+    binding: VolumeBindingLocation | None = None
+    binding_state: Literal["available", "bound", "removing", "pending", "unavailable"] = "pending"
+    binding_message: str | None = None
+
+
 class VCluster(BaseModel):
     """Declared virtual cluster and its additional access profiles."""
 
     name: str
     groups: list[VClusterGroup] = Field(default_factory=list)
+    volume_bindings: list[VolumeBinding] = Field(default_factory=list)
 
 
 class Endpoint(BaseModel):
@@ -705,8 +720,7 @@ class Datalab(BaseModel):
     )
     stores: list[Store] = Field(default_factory=list, description="Detailed store entries.")
     vclusters: list[VCluster] = Field(default_factory=list, description="Declared virtual clusters and additional access profiles.")
-    sessions: list[Session] = Field(default_factory=list, description="Declared and published Datalab sessions.")
-    max_sessions: int = Field(3, ge=0, description="Maximum number of sessions that can be declared.")
+    volumes: list[Volume] = Field(default_factory=list, description="Named volumes and binding availability.")
     endpoints: list[Endpoint] = Field(default_factory=list, description="Published browser endpoints.")
     connections: list[Connection] = Field(default_factory=list, description="Published workspace connections.")
     oauth2: list[OAuth2Connection] = Field(default_factory=list, description="Published workspace OAuth2 clients.")
@@ -731,10 +745,8 @@ class Workspace(BaseModel):
             available=False,
             available_store_types=[],
             stores=[],
-            sessions=[],
-            max_sessions=3,
         ),
-        description="Datalab for memberships and sessions.",
+        description="Datalab for memberships, stores, and virtual clusters.",
     )
     user: UserContext = Field(
         ...,
@@ -752,20 +764,6 @@ class Workspace(BaseModel):
         return _coerce_utc(v)
 
 
-class WorkspaceListSession(BaseModel):
-    """Session link entry for workspace lists."""
-
-    model_config = ConfigDict(json_schema_extra={"description": "Workspace list session link entry."})
-
-    name: str = Field(..., description="Session name.")
-    url: str = Field(..., description="URL for opening the session through the workspace API.")
-
-    @field_validator("name", "url", mode="before")
-    @classmethod
-    def _strip_required(cls, v: Any) -> str:
-        return _strip_required_string(v)
-
-
 class WorkspaceListItem(BaseModel):
     """Workspace entry for workspace lists."""
 
@@ -773,10 +771,6 @@ class WorkspaceListItem(BaseModel):
 
     name: str = Field(..., description="Workspace name.")
     url: str = Field(..., description="URL for opening the workspace.")
-    sessions: list[WorkspaceListSession] = Field(
-        default_factory=list,
-        description="Started session links for this workspace.",
-    )
 
     @field_validator("name", "url", mode="before")
     @classmethod
@@ -789,7 +783,7 @@ class WorkspaceToken(BaseModel):
 
     model_config = ConfigDict(json_schema_extra={"description": "Workspace OAuth access token response."})
 
-    access_token: str = Field(..., description="Bearer access token issued by the configured authorization server.")
+    access_token: str = Field(..., repr=False, description="Bearer access token issued by the configured authorization server.")
     token_type: str = Field("Bearer", description="OAuth token type.")
     expires_in: int | None = Field(None, ge=0, description="Token lifetime in seconds, when supplied by the issuer.")
     scope: str | None = Field(None, description="Granted scope, when supplied by the issuer.")

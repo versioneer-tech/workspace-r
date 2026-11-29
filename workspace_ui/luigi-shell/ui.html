@@ -10,12 +10,12 @@
     <link rel="icon" href="/ui/icons/favicon.ico" type="image/x-icon">
     <link
       rel="stylesheet"
-      href="https://cdn.jsdelivr.net/npm/@luigi-project/core@latest/luigi.css"
+      href="https://cdn.jsdelivr.net/npm/@luigi-project/core@2.33.0/luigi.css" integrity="sha384-nbnOOLRKglmGmSLeS6DkSfQy7XvZHS11gpcNwJd/S/NVVgEj4pdGStcl/IKKVZx2" crossorigin="anonymous"
     />
   </head>
   <body>
     <noscript>You need to enable JavaScript to run this app.</noscript>
-    <script src="https://cdn.jsdelivr.net/npm/@luigi-project/core@latest/luigi.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@luigi-project/core@2.33.0/luigi.js" integrity="sha384-8LyBQmC3YusVo3LR819U/QhkCaRONDi+sS6x6lgmBPp0RfFvONWcnzvzvz9WvwYf" crossorigin="anonymous"></script>
     <script>
       const workspaceData = '{{ workspace_data | safe }}';
       const overviewData = '{{ overview_data | default("") | safe }}';
@@ -56,7 +56,6 @@
         let resolveDetails = false;
         for (const [parameter, permission] of [
           ['resolve_connections', 'VIEW_CONNECTION_CREDENTIALS'],
-          ['resolve_oauth2', 'VIEW_OAUTH2_CREDENTIALS'],
         ]) {
           if (permissions.includes(permission) && !apiUrl.searchParams.has(parameter)) {
             apiUrl.searchParams.set(parameter, '*');

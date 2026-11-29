@@ -11,8 +11,8 @@ from workspace_api.views import _available_store_types
 @pytest.mark.parametrize(
     "stores, datalab, expected",
     [
-        ("mongo", True, [StoreType.DOCUMENT]),
-        ("postgres,redis,mongo", True, list(StoreType)),
+        ("valkey", True, [StoreType.CACHE]),
+        ("postgres,valkey", True, list(StoreType)),
         ("", True, []),
         ("postgres", False, []),
     ],
@@ -30,15 +30,15 @@ def test_store_types_follow_configuration_without_crd_access(monkeypatch, stores
 def test_workspace_edit_deduplicates_stores_by_type_and_name() -> None:
     edit = WorkspaceEdit(
         add_stores=[
-            Store(name="analytics", type=StoreType.DATABASE, storage=None, backup_storage=None, creation_timestamp=None),
-            Store(name="analytics", type=StoreType.DATABASE, storage=None, backup_storage=None, creation_timestamp=None),
-            Store(name="analytics", type=StoreType.DOCUMENT, storage=None, backup_storage=None, creation_timestamp=None),
+            Store(name="analytics", type=StoreType.DATABASE, storage=None, creation_timestamp=None),
+            Store(name="analytics", type=StoreType.DATABASE, storage=None, creation_timestamp=None),
+            Store(name="jobs", type=StoreType.CACHE, storage=None, creation_timestamp=None),
         ]
     )
 
     assert [(store.type, store.name) for store in edit.add_stores] == [
         (StoreType.DATABASE, "analytics"),
-        (StoreType.DOCUMENT, "analytics"),
+        (StoreType.CACHE, "jobs"),
     ]
 
 
@@ -50,5 +50,10 @@ def test_invalid_store_configuration_reports_error(monkeypatch, stores):
 
 
 def test_store_configuration_accepts_case_and_duplicates(monkeypatch):
-    monkeypatch.setattr(config, "STORES", " Mongo,mongo,REDIS ")
-    assert _available_store_types(True) == [StoreType.CACHE, StoreType.DOCUMENT]
+    monkeypatch.setattr(config, "STORES", " Valkey,valkey,POSTGRES ")
+    assert _available_store_types(True) == list(StoreType)
+
+
+def test_store_instances_cannot_reuse_a_name_across_types():
+    with pytest.raises(ValueError, match="unique across types"):
+        WorkspaceEdit(add_stores=[Store(name="catalog", type=StoreType.DATABASE), Store(name="catalog", type=StoreType.CACHE)])

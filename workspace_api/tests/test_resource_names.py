@@ -8,7 +8,7 @@ from workspace_api.models import validate_resource_name
 from workspace_api.tests.test_views import _dev_token
 
 
-@pytest.mark.parametrize("resource", ["workspace", "session", "store", "bucket", "profile", "namespace"])
+@pytest.mark.parametrize("resource", ["workspace", "store", "bucket", "profile", "namespace"])
 def test_long_resource_names_are_rejected_before_cluster_access(client, monkeypatch, resource):
     name = "a" * 31
     endpoint, payload, field = {
@@ -17,7 +17,6 @@ def test_long_resource_names_are_rejected_before_cluster_access(client, monkeypa
             {"preferred_name": name, "storage": {"composition": "storage-minio"}, "datalab": {"composition": "datalab-educates"}},
             ["preferred_name"],
         ),
-        "session": ("/workspaces/ws-alice/sessions", {"name": name}, ["name"]),
         "store": ("/workspaces/ws-alice", {"add_stores": [{"name": name, "type": "database"}]}, ["add_stores"]),
         "bucket": ("/workspaces/ws-alice", {"add_buckets": [{"name": name}]}, ["add_buckets"]),
         "profile": (

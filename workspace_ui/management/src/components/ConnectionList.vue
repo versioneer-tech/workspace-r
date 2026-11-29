@@ -9,6 +9,8 @@
           </div>
           <div v-if="connection.endpoint" class="connection-endpoint q-px-sm">{{ connection.endpoint }}</div>
           <div v-if="connection.region" class="text-caption q-px-sm">Region: {{ connection.region }}</div>
+          <div v-if="connection.bucket" class="text-caption q-px-sm">Bucket: {{ connection.bucket }}</div>
+          <div v-if="connection.expiration" class="text-caption q-px-sm">Expires: {{ connection.expiration }}</div>
           <CredentialValues v-if="connection.ready && connection.credentials" :credentials="connection.credentials" :download-name="downloadName(connection)" />
           <div v-else class="q-pa-md text-grey-7">{{ unavailableMessage(connection) }}</div>
         </q-item-section>
@@ -33,6 +35,8 @@
             </dl>
             <div v-if="connection.endpoint" class="connection-endpoint">{{ connection.endpoint }}</div>
             <div v-if="connection.region" class="text-caption">Region: {{ connection.region }}</div>
+            <div v-if="connection.bucket" class="text-caption">Bucket: {{ connection.bucket }}</div>
+            <div v-if="connection.expiration" class="text-caption">Expires: {{ connection.expiration }}</div>
             <div v-if="'issuer_url' in connection" class="connection-endpoint">{{ connection.issuer_url }}</div>
           </q-item-section>
       </template>
@@ -48,18 +52,22 @@
 </template>
 
 <script setup lang="ts">
-import type { Connection, OAuth2Connection } from 'src/models/models'
-import CredentialValues from 'src/components/CredentialValues.vue'
+import type { Connection } from '@/models/models'
+import CredentialValues from '@/components/CredentialValues.vue'
 
-const props = defineProps<{ connections: (Connection | OAuth2Connection)[]; workspaceName: string; flat?: boolean }>()
+const props = defineProps<{ connections: Connection[]; workspaceName: string; flat?: boolean }>()
 
 function downloadName(connection: Connection): string {
   return [props.workspaceName, connection.type, connection.name].join('-').replace(/[^a-zA-Z0-9._-]/g, '-') + '.kubeconfig'
 }
 
 function unavailableMessage(connection: Connection): string {
+  if (connection.resolution_error === 'oauth2_server_only') return 'OAuth2 client secrets remain on the server.'
+  if (connection.resolution_error === 'profile_not_permitted') return 'This access profile is not granted to you.'
+  if (connection.resolution_error === 's3_proxy_unavailable') return 'The S3 proxy is not available.'
+  if (connection.resolution_error === 's3_export_not_permitted') return 'This S3 export is not granted to you.'
+  if (connection.resolution_error === 's3_export_required') return 'Select an S3 export connection to use token access.'
   if (!connection.ready) return 'This connection is still being prepared.'
-  if (connection.resolution_error === 'oauth2_reference') return 'Use the OAuth2 section for these credentials.'
   if (connection.resolution_error) return 'Credentials are not available. Reload the page to try again.'
   return 'Credentials are not loaded.'
 }

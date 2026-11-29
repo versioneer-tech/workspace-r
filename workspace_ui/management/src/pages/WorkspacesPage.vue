@@ -27,11 +27,7 @@
                 <q-btn flat no-caps color="primary" icon-right="open_in_new"
                        :label="workspace.name" :href="workspace.url" target="_top" />
               </q-item-label>
-              <div v-if="workspace.sessions.length" class="q-ml-md">
-                <q-btn v-for="session in workspace.sessions" :key="session.name"
-                       flat dense no-caps color="grey-8" icon-right="open_in_new"
-                       :label="`Datalab (${session.name})`" :href="session.url" target="_blank" rel="noopener noreferrer" />
-              </div>
+
             </q-item-section>
             <q-item-section v-if="overview.is_admin" side>
               <q-btn flat round color="negative" icon="delete" :aria-label="`Delete workspace ${workspace.name}`"
@@ -113,11 +109,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import axios from 'axios'
-import type { WorkspaceListItem, WorkspaceOverview, WorkspaceProviderChoices } from 'src/models/models'
-import { useLuigiContext } from 'src/composables/useLuigi'
-import { apiErrorMessage } from 'src/services/apiErrors'
-import { workspaceNameError } from 'src/services/resourceNames'
-import { loadWorkspaceProviders, workspaceCreatePayload } from 'src/services/workspaceLifecycle'
+import type { WorkspaceListItem, WorkspaceOverview, WorkspaceProviderChoices } from '@/models/models'
+import { useLuigiContext } from '@/composables/useLuigi'
+import { apiErrorMessage } from '@/services/apiErrors'
+import { workspaceNameError } from '@/services/resourceNames'
+import { loadWorkspaceProviders, workspaceCreatePayload } from '@/services/workspaceLifecycle'
 
 const overview = ref<WorkspaceOverview>()
 const providers = ref<WorkspaceProviderChoices[]>([])

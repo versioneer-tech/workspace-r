@@ -18,13 +18,13 @@ test('keeps whole storage values compact', () => {
   assert.equal(formatStorageQuantity('100Gi', 'en-US'), '100Gi')
 })
 
-test('sums persistent session storage with different units', () => {
+test('sums persistent storage with different units', () => {
   const total = sumStorageQuantities(['10Gi', '5120Mi'])
   assert.equal(formatStorageQuantity(total!), '15Gi')
   assert.equal(sumStorageQuantities(['0']), '0')
 })
 
-test('does not show a partial session storage total', () => {
+test('does not show a partial storage total', () => {
   assert.equal(sumStorageQuantities(['10Gi', undefined]), null)
   assert.equal(sumStorageQuantities(['10Gi', 'invalid']), null)
   assert.equal(sumStorageQuantities([]), null)

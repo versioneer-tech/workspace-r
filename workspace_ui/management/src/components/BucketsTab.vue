@@ -235,16 +235,16 @@
 </template>
 
 <script setup lang="ts">
-import { apiErrorMessage } from 'src/services/apiErrors'
-import { resourceNameError } from 'src/services/resourceNames'
+import { apiErrorMessage } from '@/services/apiErrors'
+import { resourceNameError } from '@/services/resourceNames'
 import {computed, ref, watch} from 'vue'
 import type {QTableColumn} from 'quasar'
 import {QTable, useQuasar} from 'quasar'
-import type {Bucket, BucketLifecycleRule, BucketNew, BucketUI} from 'src/models/models'
-import {formatDate, scrollToAndFocusLastRow} from 'src/services/common'
-import {sortByBucketNameAsc} from 'src/services/sorting'
-import {saveBuckets, saveBucketAccessRequests} from 'src/services/api'
-import {useUserStore} from 'stores/userStore'
+import type {Bucket, BucketLifecycleRule, BucketNew, BucketUI} from '@/models/models'
+import {formatDate, scrollToAndFocusLastRow} from '@/services/common'
+import {sortByBucketNameAsc} from '@/services/sorting'
+import {saveBuckets, saveBucketAccessRequests} from '@/services/api'
+import {useUserStore} from '@/stores/userStore'
 
 const props = defineProps<{
   workspaceName: string

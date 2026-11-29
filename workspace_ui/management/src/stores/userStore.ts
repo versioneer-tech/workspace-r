@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type {UserPermission, WorkspaceUser} from 'src/models/models'
+import type {UserPermission, WorkspaceUser} from '@/models/models'
 
 interface UserState {
   user: WorkspaceUser | null
@@ -33,9 +33,6 @@ export const useUserStore = defineStore('user', {
     canViewConnectionCredentials(): boolean {
       return this.permissions.includes('VIEW_CONNECTION_CREDENTIALS')
     },
-    canViewOAuth2Credentials(): boolean {
-      return this.permissions.includes('VIEW_OAUTH2_CREDENTIALS')
-    },
     canViewMembers(): boolean {
       return this.permissions.includes('VIEW_MEMBERS')
     },
@@ -50,12 +47,6 @@ export const useUserStore = defineStore('user', {
     },
     canManageStores(): boolean {
       return this.permissions.includes('MANAGE_STORES')
-    },
-    canViewSessions(): boolean {
-      return this.permissions.includes('VIEW_SESSIONS')
-    },
-    canManageSessions(): boolean {
-      return this.permissions.includes('MANAGE_SESSIONS')
     },
   },
 

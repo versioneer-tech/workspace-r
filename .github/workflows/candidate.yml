@@ -1,0 +1,51 @@
+name: Candidate
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+    outputs:
+      candidate-id:
+        value: ${{ jobs.candidate.outputs.candidate-id }}
+      reports-id:
+        value: ${{ jobs.candidate.outputs.reports-id }}
+
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      candidate-id: ${{ steps.candidate.outputs.artifact-id }}
+      reports-id: ${{ steps.reports.outputs.artifact-id }}
+    env:
+      VERSION: ${{ inputs.version }}
+      SOURCE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make ci-setup
+      - name: Build and smoke-test saved candidate
+        run: make candidate smoke-candidate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: candidate
+        with:
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/candidate/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      - name: Scan and verify saved candidate
+        run: make security security-verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: reports
+        if: always()
+        with:
+          name: security-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/security/
+          retention-days: 90
+          if-no-files-found: error

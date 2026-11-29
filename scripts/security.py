@@ -1,0 +1,462 @@
+# Copyright 2026, EOX (https://eox.at) and Versioneer (https://versioneer.at)
+# SPDX-License-Identifier: Apache-2.0
+
+"""Save, scan, and verify a container candidate."""
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?")
+BUILD_IMAGES = {"build-api.tar": "test-workspace-api:api-checks", "build-ui.tar": "test-workspace-api:ui-checks"}
+
+
+def run(arguments: list[Any], **kwargs: Any) -> subprocess.CompletedProcess:
+    return subprocess.run([str(argument) for argument in arguments], check=True, **kwargs)
+
+
+def tool(name: str) -> Path:
+    return ROOT / "build" / "tools" / name
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+
+
+def checksum(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def source_paths(source: Path) -> list[Path]:
+    data = run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=source, capture_output=True).stdout
+    paths = sorted({Path(name.decode()) for name in data.split(b"\0") if name})
+    private = {".aws", ".docker", ".kube", ".ssh", ".config", ".git-credentials", ".netrc", ".npmrc", ".pypirc"}
+    result = []
+    for path in paths:
+        if any(part in private or part.startswith(".env") for part in path.parts) or path.suffix in {".key", ".kubeconfig"}:
+            continue
+        if path.parts[0] in {".git", ".codex", ".venv", "build", "dist"}:
+            continue
+        if (source / path).is_file() and not any((source / Path(*path.parts[:i])).is_symlink() for i in range(1, len(path.parts) + 1)):
+            result.append(path)
+    return result
+
+
+def unpack(archive: Path, destination: Path) -> None:
+    with tarfile.open(archive) as bundle:
+        for member in bundle:
+            path = Path(member.name)
+            if not member.isfile() or path.is_absolute() or ".." in path.parts:
+                message = "Unsafe source archive member"
+                raise ValueError(message)
+            stream = bundle.extractfile(member)
+            if stream is None:
+                message = "Missing archive member"
+                raise ValueError(message)
+            target = destination / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with stream, target.open("wb") as output:
+                shutil.copyfileobj(stream, output)
+
+
+def check_external_components(source: Path) -> None:
+    directory = source / "scripts/external"
+    package = json.loads((directory / "package.json").read_text())
+    lock = json.loads((directory / "package-lock.json").read_text())
+    version = package["dependencies"]["@luigi-project/core"]
+    records = json.loads((directory / "components.json").read_text())
+    expected = {f"https://cdn.jsdelivr.net/npm/@luigi-project/core@{version}/luigi.{extension}" for extension in ("css", "js")}
+    if lock["packages"]["node_modules/@luigi-project/core"]["version"] != version or {record["url"] for record in records} != expected:
+        message = "External component lock and runtime inventory differ"
+        raise ValueError(message)
+    for record in records:
+        if record["version"] != version or not re.fullmatch(r"sha384-[A-Za-z0-9+/]{64}", record["sha384"]):
+            message = "External component version or integrity hash is invalid"
+            raise ValueError(message)
+        for name in ("workspace_ui/luigi-shell/ui.html", "workspace_ui/luigi-shell/standalone/index.html"):
+            if f'{record["url"]}" integrity="{record["sha384"]}" crossorigin="anonymous"' not in (source / name).read_text():
+                message = "Runtime CDN reference does not match the scanned inventory"
+                raise ValueError(message)
+
+
+def prepare(candidate: Path, version: str, commit: str, image: str, allow_dirty: bool) -> None:
+    check_external_components(ROOT)
+    head = run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    dirty = bool(run(["git", "status", "--porcelain"], capture_output=True).stdout)
+    if head != commit or not re.fullmatch(r"[a-f0-9]{40}", commit) or (dirty and not allow_dirty):
+        message = "Candidate source must match the commit and have a clean worktree"
+        raise ValueError(message)
+    candidate.mkdir(parents=True, exist_ok=False)
+    run(["docker", "save", "--output", candidate / "workspace-api.tar", image])
+    build_images = {}
+    for name, reference in BUILD_IMAGES.items():
+        run(["docker", "save", "--output", candidate / name, reference])
+        build_images[name] = run([tool("crane"), "digest", "--tarball", candidate / name], capture_output=True, text=True).stdout.strip()
+    digest = run([tool("crane"), "digest", "--tarball", candidate / "workspace-api.tar"], capture_output=True, text=True).stdout.strip()
+    if not DIGEST.fullmatch(digest):
+        message = "Invalid candidate image digest"
+        raise ValueError(message)
+    info = json.loads(run(["docker", "image", "inspect", image], capture_output=True, text=True).stdout)[0]
+    labels = info["Config"].get("Labels") or {}
+    if labels.get("org.opencontainers.image.revision") != commit or labels.get("version") != version:
+        message = "Candidate image labels do not match its source and version"
+        raise ValueError(message)
+    with tarfile.open(candidate / "source.tar.gz", "w:gz") as bundle:
+        for path in source_paths(ROOT):
+            bundle.add(ROOT / path, arcname=str(path), recursive=False)
+    write_json(
+        candidate / "security-manifest.json",
+        {
+            "version": version,
+            "commit": commit,
+            "dirty": dirty,
+            "image_digest": digest,
+            "image_id": info["Id"],
+            "platform": info["Os"] + "/" + info["Architecture"],
+            "build_images": build_images,
+            "base_images": sorted(set(re.findall(r"(?:FROM |COPY --from=)(\S+@sha256:[0-9a-f]{64})", (ROOT / "Dockerfile").read_text()))),
+            "files": {name: checksum(candidate / name) for name in ("workspace-api.tar", "source.tar.gz", *BUILD_IMAGES)},
+            "coverage_limits": [
+                "External services and their images are deployment responsibilities.",
+                "Pinned standalone CI lint and scan tools are outside the saved build-image inventories.",
+                "Scanner matching can miss vendored and dynamically loaded components.",
+                "CDN files are pinned; the external npm lock is scanned separately.",
+            ],
+        },
+    )
+
+
+def verify(candidate: Path, reports: Path | None = None, version: str | None = None, commit: str | None = None) -> dict[str, Any]:
+    manifest = json.loads((candidate / "security-manifest.json").read_text())
+    if (version is not None and manifest["version"] != version) or (commit is not None and manifest["commit"] != commit):
+        message = "Candidate identity does not match"
+        raise ValueError(message)
+    if (
+        set(manifest["files"]) != {"workspace-api.tar", "source.tar.gz", *BUILD_IMAGES}
+        or set(manifest["build_images"]) != BUILD_IMAGES.keys()
+        or not DIGEST.fullmatch(manifest["image_digest"])
+    ):
+        message = "Candidate inventory is incomplete"
+        raise ValueError(message)
+    for name, expected in manifest["files"].items():
+        if checksum(candidate / name) != expected:
+            message = f"Candidate checksum does not match: {name}"
+            raise ValueError(message)
+    actual = run([tool("crane"), "digest", "--tarball", candidate / "workspace-api.tar"], capture_output=True, text=True).stdout.strip()
+    if actual != manifest["image_digest"]:
+        message = "Candidate image manifest digest does not match"
+        raise ValueError(message)
+    for name, expected in manifest["build_images"].items():
+        actual = run([tool("crane"), "digest", "--tarball", candidate / name], capture_output=True, text=True).stdout.strip()
+        if not DIGEST.fullmatch(expected) or actual != expected:
+            message = "Build image manifest digest does not match"
+            raise ValueError(message)
+    if reports is not None:
+        verify_reports(candidate, reports, manifest)
+    return manifest
+
+
+def inventory(report: dict[str, Any], name: str) -> None:
+    if not report.get("Results") or not any(result.get("Packages") for result in report["Results"]):
+        message = f"Missing package inventory: {name}"
+        raise ValueError(message)
+    if name != "source" and not report.get("Metadata", {}).get("OS", {}).get("Family"):
+        message = f"Missing image OS inventory: {name}"
+        raise ValueError(message)
+
+
+def verify_reports(candidate: Path, reports: Path, manifest: dict[str, Any]) -> None:
+    summary = json.loads((reports / "scan-summary.json").read_text())
+    names = ["image", "source", *(f"build-image-{index}" for index in range(len(manifest["build_images"])))]
+    required = {"tool-versions.json", "npm-audit.json", "vulnerability-exceptions.json", "external-components.json"}
+    required.update(name + suffix for name in names for suffix in (".json", ".cdx.json"))
+    if (
+        not summary["passed"]
+        or not required <= summary["files"].keys()
+        or summary["manifest_sha256"] != checksum(candidate / "security-manifest.json")
+    ):
+        message = "Candidate has no complete passing scan record"
+        raise ValueError(message)
+    for name, expected in summary["files"].items():
+        if Path(name).name != name or checksum(reports / name) != expected:
+            message = "Scan report checksum does not match"
+            raise ValueError(message)
+    exceptions = json.loads((ROOT / "scripts/vulnerability-exceptions.json").read_text())
+    if exceptions != json.loads((reports / "vulnerability-exceptions.json").read_text()):
+        message = "Vulnerability acceptances changed; scan the candidate again"
+        raise ValueError(message)
+    errors = []
+    for name in names:
+        report = json.loads((reports / f"{name}.json").read_text())
+        inventory(report, name)
+        sbom = json.loads((reports / f"{name}.cdx.json").read_text())
+        if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("components"):
+            message = "Missing SBOM component inventory"
+            raise ValueError(message)
+        findings, _ = policy(report, exceptions, datetime.now(UTC).date())
+        errors.extend(findings)
+    with tempfile.TemporaryDirectory(prefix="workspace-api-verify-") as temporary:
+        source = Path(temporary)
+        unpack(candidate / "source.tar.gz", source)
+        audits = json.loads((reports / "npm-audit.json").read_text())
+        findings, _ = policy({"Results": audit_findings(source, audits)}, exceptions, datetime.now(UTC).date())
+        errors.extend(findings)
+    if errors:
+        message = "Saved reports fail the current security policy: " + "; ".join(errors)
+        raise ValueError(message)
+
+
+def policy(report: dict[str, Any], exceptions: list[dict[str, Any]], today: date) -> tuple[list[str], list[dict[str, Any]]]:
+    errors: list[str] = []
+    deferred: list[dict[str, Any]] = []
+    if report.get("Metadata", {}).get("OS", {}).get("EOSL"):
+        errors.append("Runtime OS is unsupported")
+    for result in report.get("Results", []):
+        if result.get("Secrets"):
+            errors.append("Source secret scan found a secret")
+        for item in result.get("Vulnerabilities", []):
+            severity = item.get("Severity")
+            identity = {key: item.get(key, "") for key in ("VulnerabilityID", "PkgName", "InstalledVersion")}
+            identity["Target"] = result.get("Target", "")
+            if severity == "CRITICAL" or (severity == "HIGH" and item.get("FixedVersion")):
+                errors.append(str(identity))
+            elif severity == "HIGH":
+                accepted = any(
+                    all(exception.get(key) == value for key, value in identity.items())
+                    and all(exception.get(key) for key in ("owner", "reason", "mitigation", "review_date"))
+                    and date.fromisoformat(exception["review_date"]) >= today
+                    for exception in exceptions
+                )
+                deferred.append({**identity, "accepted": accepted})
+    return errors, deferred
+
+
+def tool_versions(reports: Path, cache: Path) -> None:
+    version = json.loads(run([tool("trivy"), "--cache-dir", cache, "--version", "--format", "json"], capture_output=True, text=True).stdout)
+    write_json(
+        reports / "tool-versions.json",
+        {
+            "trivy": version,
+            "tools": json.loads((ROOT / "scripts/tools.json").read_text()),
+            "npm": run(["npm", "--version"], capture_output=True, text=True).stdout.strip(),
+        },
+    )
+
+
+def audit_sources(source: Path, reports: Path, exceptions: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
+    audits = {}
+    for directory in ("workspace_ui/management", "scripts/external"):
+        result = subprocess.run(
+            ["npm", "audit", "--json", "--ignore-scripts"], cwd=source / directory, capture_output=True, text=True, check=False, timeout=120
+        )
+        audit = json.loads(result.stdout)
+        if result.returncode not in {0, 1} or "error" in audit or "vulnerabilities" not in audit:
+            message = "npm audit failed"
+            raise ValueError(message)
+        audits[directory] = audit
+    write_json(reports / "npm-audit.json", audits)
+    return policy({"Results": audit_findings(source, audits)}, exceptions, datetime.now(UTC).date())
+
+
+def audit_findings(source: Path, audits: dict[str, Any]) -> list[dict[str, Any]]:
+    if set(audits) != {"workspace_ui/management", "scripts/external"}:
+        message = "Missing native dependency audit"
+        raise ValueError(message)
+    results = []
+    for directory, audit in audits.items():
+        packages = json.loads((source / directory / "package-lock.json").read_text())["packages"]
+        findings: list[dict[str, Any]] = []
+        for name, finding in audit["vulnerabilities"].items():
+            findings.extend(
+                {
+                    "VulnerabilityID": "npm:" + name,
+                    "PkgName": name,
+                    "InstalledVersion": packages[node]["version"],
+                    "Severity": finding["severity"].upper(),
+                    "FixedVersion": str(finding["fixAvailable"]) if finding.get("fixAvailable") else "",
+                }
+                for node in finding.get("nodes", [])
+            )
+        results.append({"Target": directory + "/package-lock.json", "Vulnerabilities": findings})
+    return results
+
+
+def scan(candidate: Path, reports: Path) -> None:
+    reports.mkdir(parents=True, exist_ok=True)
+    summary: dict[str, Any] = {"passed": False, "errors": [], "files": {}, "unfixed_high": []}
+    cache = ROOT / "build/trivy-cache"
+    try:
+        manifest = verify(candidate)
+        summary.update(
+            {
+                "manifest_sha256": checksum(candidate / "security-manifest.json"),
+                "image_digest": manifest["image_digest"],
+                "commit": manifest["commit"],
+                "scanned_at": datetime.now(UTC).isoformat(),
+                "coverage_limits": manifest["coverage_limits"],
+            }
+        )
+        with tempfile.TemporaryDirectory(prefix="workspace-api-scan-") as temporary:
+            source = Path(temporary)
+            unpack(candidate / "source.tar.gz", source)
+            exceptions = json.loads((ROOT / "scripts/vulnerability-exceptions.json").read_text())
+            write_json(reports / "vulnerability-exceptions.json", exceptions)
+            write_json(reports / "external-components.json", json.loads((source / "scripts/external/components.json").read_text()))
+            targets = [
+                ("image", ["image", "--input", candidate / "workspace-api.tar"]),
+                ("source", ["fs", "--include-dev-deps", source]),
+            ]
+            targets.extend(
+                (f"build-image-{index}", ["image", "--input", candidate / name]) for index, name in enumerate(manifest["build_images"])
+            )
+            for name, arguments in targets:
+                run(
+                    [
+                        tool("trivy"),
+                        *arguments,
+                        "--config",
+                        "",
+                        "--ignorefile",
+                        "/dev/null",
+                        "--ignore-unfixed=false",
+                        "--severity",
+                        "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL",
+                        "--scanners",
+                        "vuln,secret",
+                        "--list-all-pkgs",
+                        "--format",
+                        "json",
+                        "--output",
+                        reports / f"{name}.json",
+                        "--timeout",
+                        "10m",
+                        "--cache-dir",
+                        cache,
+                        "--quiet",
+                    ]
+                )
+                report = json.loads((reports / f"{name}.json").read_text())
+                inventory(report, name)
+                run(
+                    [
+                        tool("trivy"),
+                        "convert",
+                        "--scanners",
+                        "vuln",
+                        "--format",
+                        "cyclonedx",
+                        "--output",
+                        reports / f"{name}.cdx.json",
+                        reports / f"{name}.json",
+                    ]
+                )
+                errors, deferred = policy(report, exceptions, datetime.now(UTC).date())
+                summary["errors"].extend(errors)
+                summary["unfixed_high"].extend(deferred)
+            errors, deferred = audit_sources(source, reports, exceptions)
+            summary["errors"].extend(errors)
+            summary["unfixed_high"].extend(deferred)
+        summary["passed"] = not summary["errors"]
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        summary["errors"].append(str(error))
+    finally:
+        try:
+            tool_versions(reports, cache)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            summary["errors"].append(str(error))
+            summary["passed"] = False
+        summary["files"] = {path.name: checksum(path) for path in reports.iterdir() if path.is_file() and path.name != "scan-summary.json"}
+        write_json(reports / "scan-summary.json", summary)
+    if not summary["passed"]:
+        message = "Candidate security policy failed; see scan-summary.json"
+        raise ValueError(message)
+
+
+def smoke(candidate: Path) -> None:
+    manifest = verify(candidate)
+    run(["docker", "load", "--input", candidate / "workspace-api.tar"])
+    image = manifest["image_id"]
+    package_version = re.sub(
+        r"-(alpha|beta|rc)\.(\d+)$", lambda match: {"alpha": "a", "beta": "b", "rc": "rc"}[match[1]] + match[2], manifest["version"]
+    )
+    run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            image,
+            "python",
+            "-c",
+            "import importlib.metadata as m; assert m.version('workspace-api') == " + repr(package_version),
+        ]
+    )
+    with tempfile.TemporaryDirectory(prefix="workspace-api-smoke-") as temporary:
+        kubeconfig = Path(temporary) / "config"
+        kubeconfig.write_text(
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: test\n  cluster:\n    server: https://127.0.0.1:9\n"
+            "contexts:\n- name: test\n  context:\n    cluster: test\n    user: test\n"
+            "current-context: test\nusers:\n- name: test\n  user: {}\n"
+        )
+        run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--mount",
+                f"type=bind,src={kubeconfig},dst=/tmp/test-config,readonly",
+                "--mount",
+                f"type=bind,src={ROOT / 'scripts/smoke_image.py'},dst=/home/app/smoke_image.py,readonly",
+                "-e",
+                "KUBECONFIG=/tmp/test-config",
+                "-e",
+                "AUTH_MODE=gateway",
+                "-e",
+                "UI_MODE=ui",
+                image,
+                "python",
+                "/home/app/smoke_image.py",
+            ]
+        )
+    run(["docker", "run", "--rm", "--network", "none", image, "gunicorn", "--version"])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("prepare", "smoke", "scan", "verify"))
+    parser.add_argument("--candidate", type=Path, default=ROOT / "build/candidate")
+    parser.add_argument("--reports", type=Path, default=ROOT / "build/security")
+    parser.add_argument("--version")
+    parser.add_argument("--commit")
+    parser.add_argument("--image", default="test-workspace-api:candidate")
+    parser.add_argument("--allow-dirty", action="store_true")
+    args = parser.parse_args()
+    if args.command == "prepare":
+        if not args.version or not args.commit:
+            parser.error("prepare requires --version and --commit")
+        prepare(args.candidate, args.version, args.commit, args.image, args.allow_dirty)
+    elif args.command == "smoke":
+        smoke(args.candidate)
+    elif args.command == "scan":
+        scan(args.candidate, args.reports)
+    else:
+        verify(args.candidate, args.reports, args.version, args.commit)
+
+
+if __name__ == "__main__":
+    main()

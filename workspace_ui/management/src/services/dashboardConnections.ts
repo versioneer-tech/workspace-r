@@ -2,8 +2,7 @@ import type { Connection, Store, StoreType } from '../models/models'
 
 const connectionTypes: Record<StoreType, string> = {
   database: 'postgres',
-  document: 'mongo',
-  cache: 'redis',
+  cache: 'valkey',
 }
 
 export function connectionsForStore(store: Pick<Store, 'type' | 'instance'>, connections: readonly Connection[]): Connection[] {
@@ -21,5 +20,5 @@ export function otherConnections(connections: readonly Connection[], stores: rea
 }
 
 export function storeTypeLabel(type: StoreType): string {
-  return { database: 'PostgreSQL', document: 'MongoDB', cache: 'Redis' }[type]
+  return { database: 'PostgreSQL', cache: 'Valkey' }[type]
 }

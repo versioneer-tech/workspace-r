@@ -30,8 +30,8 @@
             <q-tab v-if="canSeeBuckets" name="buckets" label="Buckets"/>
             <q-tab v-if="canSeeBuckets" name="bucketRequests" label="Requested Buckets"/>
             <q-tab v-if="canSeeStores" name="stores" label="Stores"/>
+            <q-tab v-if="canSeeVolumes" name="volumes" label="Volumes"/>
             <q-tab v-if="canSeeVClusters" name="vclusters" label="Vclusters"/>
-            <q-tab v-if="canSeeSessions" name="sessions" label="Sessions"/>
           </q-tabs>
 
           <q-separator/>
@@ -67,17 +67,14 @@
             </q-tab-panel>
 
             <q-tab-panel v-if="canSeeVClusters" name="vclusters">
-              <VClustersTab :workspace-name="form.name" v-model:vclusters="form.vclusters" />
+              <VClustersTab :workspace-name="form.name" v-model:vclusters="form.vclusters" :volumes="form.volumes" @refresh="refreshVolumeData" />
             </q-tab-panel>
 
-            <q-tab-panel v-if="canSeeSessions" name="sessions">
-              <SessionsTab
-                :workspace-name="form.name"
-                :datalab-available="form.datalab_available"
-                :max-sessions="form.max_sessions"
-                v-model:sessions="form.sessions"
-              />
+            <q-tab-panel v-if="canSeeVolumes" name="volumes">
+              <VolumesTab :workspace-name="form.name" :volumes="form.volumes" @refresh="refreshVolumeData" />
             </q-tab-panel>
+
+
 
           </q-tab-panels>
 
@@ -88,18 +85,19 @@
 </template>
 
 <script setup lang="ts">
-import {computed, ref} from 'vue'
-import type {Bucket, WorkspaceEditUI} from 'src/models/models'
-import {useLuigiContext} from 'src/composables/useLuigi'
-import MembersTab from 'src/components/MembersTab.vue'
-import BucketsTab from 'src/components/BucketsTab.vue'
-import BucketRequestsTab from 'src/components/BucketRequestsTab.vue'
-import {useUserStore} from 'stores/userStore'
-import StoresTab from 'components/StoresTab.vue'
-import SessionsTab from 'components/SessionsTab.vue'
-import VClustersTab from 'components/VClustersTab.vue'
-import { getWorkspaceForManagement } from 'src/services/api'
-import { availableManagementTabs, type ManagementTab } from 'src/services/workspaceTabs'
+import {computed, onUnmounted, ref} from 'vue'
+import type {Bucket, WorkspaceEditUI} from '@/models/models'
+import {useLuigiContext} from '@/composables/useLuigi'
+import MembersTab from '@/components/MembersTab.vue'
+import BucketsTab from '@/components/BucketsTab.vue'
+import BucketRequestsTab from '@/components/BucketRequestsTab.vue'
+import {useUserStore} from '@/stores/userStore'
+import StoresTab from '@/components/StoresTab.vue'
+import VClustersTab from '@/components/VClustersTab.vue'
+import VolumesTab from '@/components/VolumesTab.vue'
+import { apiErrorMessage } from '@/services/apiErrors'
+import { getWorkspaceForManagement } from '@/services/api'
+import { availableManagementTabs, type ManagementTab } from '@/services/workspaceTabs'
 
 const message = ref<string>('')
 const userStore = useUserStore()
@@ -114,8 +112,7 @@ const form = ref<WorkspaceEditUI>({
   available_store_types: [],
   stores: [],
   vclusters: [],
-  sessions: [],
-  max_sessions: 3,
+  volumes: [],
 })
 
 const visibleTabs = computed(() => availableManagementTabs(
@@ -129,7 +126,7 @@ const canSeeMembers = computed(() => visibleTabs.value.includes('members'))
 const canSeeBuckets = computed(() => visibleTabs.value.includes('buckets'))
 const canSeeStores = computed(() => visibleTabs.value.includes('stores'))
 const canSeeVClusters = computed(() => visibleTabs.value.includes('vclusters'))
-const canSeeSessions = computed(() => visibleTabs.value.includes('sessions'))
+const canSeeVolumes = computed(() => visibleTabs.value.includes('volumes'))
 const activeTab = ref<ManagementTab | ''>('')
 
 const isError = computed(() => message.value.startsWith('Error:'))
@@ -164,8 +161,7 @@ const {loading: contextLoading} = useLuigiContext({
             available_store_types: ws.datalab?.available_store_types ?? [],
             stores: (ws.datalab?.stores ?? []).map(m => ({...m, id: crypto.randomUUID(), isNew: false})),
             vclusters: ws.datalab?.vclusters ?? [],
-            sessions: (ws.datalab?.sessions ?? []).map(m => ({...m, id: crypto.randomUUID(), isNew: false})),
-            max_sessions: ws.datalab?.max_sessions ?? 3
+            volumes: ws.datalab?.volumes ?? [],
           }
 
           if (!activeTab.value || !visibleTabs.value.includes(activeTab.value)) {
@@ -200,6 +196,32 @@ const {loading: contextLoading} = useLuigiContext({
   }
 })
 const loading = computed(() => contextLoading.value || managementLoading.value)
+
+let refreshingVolumes = false
+async function refreshVolumeData() {
+  if (!form.value.name || refreshingVolumes) return
+  refreshingVolumes = true
+  try {
+    const ws = await getWorkspaceForManagement(form.value.name)
+    form.value.volumes = ws.datalab?.volumes ?? []
+    form.value.vclusters = ws.datalab?.vclusters ?? []
+    if (message.value.startsWith('Error: Could not refresh volumes:')) message.value = ''
+  } catch (error) {
+    form.value.volumes = form.value.volumes.map(volume => volume.binding_state === 'available'
+      ? { ...volume, binding_state: 'unavailable', binding_message: 'Refresh binding availability before use.' } : volume)
+    message.value = `Error: Could not refresh volumes: ${apiErrorMessage(error)}`
+  } finally {
+    refreshingVolumes = false
+  }
+}
+
+const volumePoll = setInterval(() => {
+  if ((activeTab.value === 'volumes' || activeTab.value === 'vclusters')
+    && form.value.volumes.some(volume => volume.binding_state === 'pending' || volume.binding_state === 'removing')) {
+    void refreshVolumeData()
+  }
+}, 4000)
+onUnmounted(() => clearInterval(volumePoll))
 
 </script>
 

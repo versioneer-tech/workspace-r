@@ -4,21 +4,27 @@
 import base64
 import json
 import re
-from pathlib import Path
+from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 import pytest
-from fastapi.templating import Jinja2Templates
-from fastapi.testclient import TestClient
+from authlib.jose import JsonWebToken
 from kubernetes.client.rest import ApiException
 
 from workspace_api import config, views
-from workspace_api.models import StoreType
 from workspace_api.tests.test_views import _dev_token
-from workspace_api.views import _extract_relevant_bucket_access_requests
 
 S3_VALUE = "test-s3-key"
+ISSUER = "https://iam.example.org/realms/workspaces"
+
+
+def headers(*roles: str, global_admin: bool = False) -> dict[str, str]:
+    access = {"ws-alice": {"roles": list(roles)}}
+    if global_admin:
+        access["workspace-api"] = {"roles": ["admin"]}
+    return {"Authorization": f"Bearer {_dev_token(access)}", "Accept": "application/json"}
 
 
 @pytest.fixture
@@ -26,419 +32,368 @@ def connection_workspace(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     def secret(values: dict[str, str]) -> SimpleNamespace:
         return SimpleNamespace(data={key: base64.b64encode(value.encode()).decode() for key, value in values.items()})
 
-    connections = [
+    connections: list[dict[str, Any]] = [
+        {"name": name, "type": kind, "ready": True, "secretRef": {"name": f"ws-alice-{name}", "namespace": "workspace"}}
+        for name, kind in (("pg0", "postgres"), ("cache", "valkey"), ("registry", "registry"), ("catalog", "custom"))
+    ]
+    connections += [
         {
-            "name": name,
-            "type": kind,
+            "name": f"{instance}-{group}",
+            "type": "vcluster",
             "ready": True,
-            "endpoint": "https://services.example.org",
-            "secretRef": {"name": f"ws-alice-{name}", "namespace": "workspace"},
+            "instance": instance,
+            "group": group,
+            "role": role,
+            "targetNamespace": namespace,
+            "secretRef": {"name": f"ws-alice-{instance}-{group}", "namespace": "workspace"},
         }
-        for name, kind in (
-            ("pg0", "postgres"),
-            ("mongo-docs", "mongo"),
-            ("redis-cache", "redis"),
-            ("catalog", "custom"),
-            ("vcluster-administrators", "vcluster"),
-            ("vcluster-editors", "vcluster"),
+        for instance, group, namespace, role in (
+            ("vc0", "cluster-admin", "*", "cluster-admin"),
+            ("vc0", "demo", "demo", "edit"),
+            ("vc1", "cluster-admin", "*", "cluster-admin"),
         )
     ]
-    connections[4].update(group="administrators", targetNamespace="*", role="cluster-admin")
-    connections[5].update(group="editors", targetNamespace="analysis", role="edit")
     connections.append(
         {
             "name": "primary",
             "type": "s3",
             "ready": True,
-            "endpoint": "https://s3.example.org",
-            "region": "test-region",
+            "endpoint": "https://backend.example.org",
+            "region": "backend-region",
             "secretRef": {"name": "ws-alice-s3", "namespace": "workspace"},
         }
     )
-    oauth2_names = ("ws-alice", "catalog-integration")
     oauth2 = [
         {
-            "name": name,
+            "name": "ws-alice",
             "type": "client",
-            "issuerUrl": "https://iam.example.org/realms/workspaces",
             "ready": True,
-            "secretRef": {"name": f"{name}-oauth-client", "namespace": "workspace"},
+            "issuerUrl": ISSUER,
+            "secretRef": {"name": "ws-alice-oauth-client", "namespace": "identity"},
         }
-        for name in oauth2_names
     ]
     datalab = SimpleNamespace(
         metadata=SimpleNamespace(creationTimestamp=None),
         spec={
             "users": ["alice"],
-            "databases": {"pg0": {"names": ["analytics", "reports"]}},
-            "documentStores": {"docs": {}},
-            "cacheStores": {"cache": {}},
-            "sessions": [],
+            "stores": {"pg0": {"type": "postgres", "storage": "1Gi", "names": ["catalog"]}},
+            "vclusters": {"vc0": {"groups": [{"name": "demo", "namespace": "demo", "role": "edit"}]}, "vc1": {}},
         },
         status={"connections": connections, "oauth2": oauth2},
     )
     storage = SimpleNamespace(
         metadata=SimpleNamespace(creationTimestamp=None, resourceVersion="1"),
-        spec={"principal": "ws-alice", "buckets": [{"bucketName": "ws-alice"}]},
+        spec={"principal": "different-principal", "buckets": [{"bucketName": "data-bucket"}]},
     )
-    secrets = {f"ws-alice-{item['name']}": secret({"password": "test-value"}) for item in connections}
-    secrets["ws-alice"] = secret(
-        {
-            "AWS_ACCESS_KEY_ID": "test-access-key",
-            "AWS_SECRET_ACCESS_KEY": S3_VALUE,
-            "AWS_ENDPOINT_URL": "https://old-s3.example.org",
-            "AWS_REGION": "old-region",
-        }
-    )
-    secrets["ws-alice-s3"] = secrets["ws-alice"]
-    secrets.update({f"{name}-oauth-client": secret({"clientID": name, "clientSecret": "test-value"}) for name in oauth2_names})
+    secrets = {item["secretRef"]["name"]: secret({"password": "test-value"}) for item in connections}
+    secrets["ws-alice-s3"] = secret({"AWS_ACCESS_KEY_ID": "backend-access", "AWS_SECRET_ACCESS_KEY": S3_VALUE})
+    secrets["ws-alice-oauth-client"] = secret({"clientID": "ws-alice", "clientSecret": "private-client-value"})
     read_secret = mock.Mock(side_effect=lambda name, _namespace: secrets.get(name))
+    mint = mock.Mock(side_effect=AssertionError("Workspace reads must not mint tokens"))
     monkeypatch.setattr(views, "fetch_secret", read_secret)
-    monkeypatch.setattr(views, "current_namespace", lambda: "workspace")
-    storage_read = mock.Mock(return_value=storage)
-    monkeypatch.setattr(
-        views,
-        "_get_cr",
-        mock.Mock(side_effect=lambda _api, kind, *_args, **_kwargs: storage_read() if kind == views.KIND_STORAGE else datalab),
-    )
-    monkeypatch.setattr(views, "_res_optional", lambda *_args: SimpleNamespace(get=lambda **_kwargs: datalab))
-    monkeypatch.setattr(views, "_available_store_types", lambda *_args: list(StoreType))
+    monkeypatch.setattr(views, "_request_workspace_token", mint)
+    monkeypatch.setattr(views, "_get_cr", lambda _api, kind, *_args, **_kwargs: storage if kind == views.KIND_STORAGE else datalab)
     monkeypatch.setattr(views, "_extract_relevant_bucket_access_requests", lambda *_args: [])
-    return SimpleNamespace(
-        datalab=datalab, connections=connections, oauth2=oauth2, read_secret=read_secret, secrets=secrets, storage_read=storage_read
+    return SimpleNamespace(datalab=datalab, connections=connections, oauth2=oauth2, secrets=secrets, read_secret=read_secret, mint=mint)
+
+
+@pytest.fixture
+def proxy_workspace(connection_workspace, token_signing_key, requests_mock):
+    workspace = connection_workspace
+    workspace.datalab.spec["s3"] = {"exports": {"project-a": {"source": {"bucket": "test-data", "prefix": "projects/a/"}}}}
+    workspace.datalab.status["s3"] = {
+        "endpoint": "https://proxy.example.org/s3",
+        "ready": True,
+        "profiles": [
+            {
+                "name": "project-a",
+                "role": "s3_project-a",
+                "scope": "ws-alice:s3_project-a",
+                "accessKeyId": "ws-alice.s3.project-a",
+                "bucket": "project-a",
+                "ready": True,
+            }
+        ],
+    }
+    requests_mock.get(
+        f"{ISSUER}/.well-known/openid-configuration",
+        json={"issuer": ISSUER, "token_endpoint": f"{ISSUER}/token", "jwks_uri": f"{ISSUER}/certs"},
     )
+    requests_mock.get(f"{ISSUER}/certs", json={"keys": [token_signing_key.as_dict()]})
+    workspace.claims = {
+        "iss": ISSUER,
+        "sub": "alice-id",
+        "preferred_username": "alice",
+        "aud": ["workspace-api", "ws-alice"],
+        "exp": int(datetime.now(UTC).timestamp()) + 300,
+        "resource_access": {"ws-alice": {"roles": ["ws_api", "s3_project-a"]}},
+    }
+
+    def signed(claims=None) -> dict[str, str]:
+        token = JsonWebToken(["RS256"]).encode({"alg": "RS256", "kid": "workspace"}, claims or workspace.claims, token_signing_key).decode()
+        return {"Authorization": f"Bearer {token}"}
+
+    workspace.headers = signed
+    return workspace
 
 
-def headers(role: str) -> dict[str, str]:
-    access = {"workspace-api": {"roles": ["admin"]}} if role == "admin" else {"ws-alice": {"roles": [role]}}
-    return {"Authorization": f"Bearer {_dev_token(access)}", "Accept": "application/json"}
-
-
-def test_metadata_does_not_read_connection_secrets(client: TestClient, connection_workspace: SimpleNamespace) -> None:
-    connection_workspace.connections[4]["credentials"] = {"password": "status-only-value"}
-    connection_workspace.oauth2[0]["credentials"] = {"clientSecret": "status-only-value"}
-    response = client.get("/workspaces/ws-alice?resolve_connections=none", headers=headers("ws_access"))
-
+@pytest.mark.parametrize("roles, global_admin", [(("ws_access",), False), (("ws_admin",), False), ((), True), (("ws_api",), False)])
+def test_metadata_and_oauth_selectors_never_read_secrets(client, connection_workspace, roles, global_admin):
+    connection_workspace.oauth2[0]["credentials"] = {"clientSecret": "status-injected-value"}
+    connection_workspace.connections[0]["credentials"] = {"password": "status-injected-value"}
+    response = client.get(
+        "/workspaces/ws-alice?resolve_connections=none&resolve_oauth2=*", headers=headers(*roles, global_admin=global_admin)
+    )
     assert response.status_code == 200
-    data = response.json()
-    assert "credentials" not in data["storage"]
-    entries = data["datalab"]["connections"]
-    assert len(entries) == 7
-    assert entries[4]["role"] == "cluster-admin"
-    assert entries[5]["target_namespace"] == "analysis"
-    assert all("credentials" not in entry for entry in entries)
-    assert [entry["name"] for entry in data["datalab"]["oauth2"]] == ["ws-alice", "catalog-integration"]
-    assert all("credentials" not in entry for entry in data["datalab"]["oauth2"])
-    assert "test-value" not in response.text and "status-only-value" not in response.text
-    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["datalab"]["oauth2"] == [{"name": "ws-alice", "type": "client", "ready": True, "issuer_url": ISSUER}]
+    assert all("credentials" not in entry for entry in response.json()["datalab"]["connections"])
+    assert "credentials" not in response.json()["storage"]
     connection_workspace.read_secret.assert_not_called()
-
-
-@pytest.mark.parametrize("role, selector", [("ws_access", "*"), ("ws_admin", "*:*"), ("admin", "*:*"), ("ws_api", "*")])
-def test_workspace_roles_resolve_connections_without_oauth2(
-    client: TestClient, connection_workspace: SimpleNamespace, role: str, selector: str
-) -> None:
-    response = client.get("/workspaces/ws-alice", params={"resolve_connections": selector}, headers=headers(role))
-
-    assert response.status_code == 200
-    data = response.json()
-    entries = data["datalab"]["connections"]
-    assert len(entries) == 7
-    assert all(entry["credentials"] == {"password": "test-value"} for entry in entries if entry["type"] != "s3")
-    assert data["storage"]["credentials"]["secret"] == S3_VALUE
-    assert all("credentials" not in entry for entry in data["datalab"]["oauth2"])
-    assert response.headers["cache-control"] == "no-store"
-    assert connection_workspace.read_secret.call_count == 7
-
-
-@pytest.mark.parametrize("selector", ["*", "client:*", "client:ws-alice"])
-def test_automation_cannot_resolve_oauth2_or_trigger_secret_reads(
-    client: TestClient, connection_workspace: SimpleNamespace, selector: str
-) -> None:
-    response = client.get("/workspaces/ws-alice", params={"resolve_oauth2": selector}, headers=headers("ws_api"))
-
-    assert response.status_code == 403
-    connection_workspace.read_secret.assert_not_called()
-    connection_workspace.storage_read.assert_not_called()
-
-
-@pytest.mark.parametrize("role", ["ws_access", "ws_admin", "admin"])
-def test_human_roles_can_resolve_oauth2(client: TestClient, connection_workspace: SimpleNamespace, role: str) -> None:
-    response = client.get("/workspaces/ws-alice?resolve_connections=none&resolve_oauth2=*", headers=headers(role))
-
-    assert response.status_code == 200
-    entries = response.json()["datalab"]["oauth2"]
-    assert all(entry["credentials"] == {"clientID": entry["name"], "clientSecret": "test-value"} for entry in entries)
-    assert response.headers["cache-control"] == "no-store"
-    assert connection_workspace.read_secret.call_count == 2
 
 
 @pytest.mark.parametrize(
-    "selectors, expected",
+    "roles, permitted",
     [
-        (["client:ws-alice"], {"ws-alice-oauth-client"}),
-        (["client:*"], {"ws-alice-oauth-client", "catalog-integration-oauth-client"}),
-        (["client:ws-alice", "*:catalog-integration", "*:*"], {"ws-alice-oauth-client", "catalog-integration-oauth-client"}),
-        (["ws-alice", "none", "client:missing", "other:*"], set()),
+        (["ws_access"], set()),
+        (["ws_admin"], set()),
+        (["ws_access", "vclusters_vc0_demo"], {"vc0-demo"}),
+        (["ws_admin", "vclusters_vc0_demo", "vclusters_vc0_cluster-admin"], {"vc0-demo", "vc0-cluster-admin"}),
+        (["ws_access", "vclusters_vc0_cluster-admin"], set()),
     ],
 )
-def test_oauth2_selectors_read_only_selected_secrets(
-    client: TestClient, connection_workspace: SimpleNamespace, selectors, expected
-) -> None:
+@pytest.mark.parametrize("global_admin", [False, True])
+def test_profile_credentials_require_actual_grants(client, connection_workspace, roles, permitted, global_admin):
+    response = client.get("/workspaces/ws-alice?resolve_connections=*", headers=headers(*roles, global_admin=global_admin))
+    assert response.status_code == 200
+    data = response.json()
+    profiles = [entry for entry in data["datalab"]["connections"] if entry["type"] == "vcluster"]
+    assert {entry["name"] for entry in profiles if "credentials" in entry} == permitted
+    assert all(entry.get("resolution_error") == "profile_not_permitted" for entry in profiles if entry["name"] not in permitted)
+    assert data["storage"]["credentials"]["secret"] == S3_VALUE
+    assert connection_workspace.read_secret.call_count == 5 + len(permitted)
+    assert "private-client-value" not in response.text
+
+
+@pytest.mark.parametrize("selector", ["*", "*:*", "client:*", "client:ws-alice", "*:ws-alice"])
+@pytest.mark.parametrize("role", ["ws_access", "ws_admin"])
+def test_oauth_exports_are_disabled_for_all_selectors_and_admins(client, connection_workspace, selector, role):
     response = client.get(
-        "/workspaces/ws-alice",
-        params=[("resolve_connections", "none"), *(("resolve_oauth2", selector) for selector in selectors)],
-        headers=headers("ws_access"),
+        "/workspaces/ws-alice", params={"resolve_connections": "none", "resolve_oauth2": selector}, headers=headers(role, global_admin=True)
     )
-
     assert response.status_code == 200
-    assert {call.args[0] for call in connection_workspace.read_secret.call_args_list} == expected
-    assert connection_workspace.read_secret.call_count == len(expected)
-
-
-def test_oauth2_permission_is_scoped_to_the_requested_workspace(client: TestClient, connection_workspace: SimpleNamespace) -> None:
-    token = _dev_token({"ws-alice": {"roles": ["ws_api"]}, "ws-other": {"roles": ["ws_admin"]}})
-    response = client.get("/workspaces/ws-alice?resolve_oauth2=*", headers={"Authorization": f"Bearer {token}"})
-
-    assert response.status_code == 403
+    assert "credentials" not in response.json()["datalab"]["oauth2"][0]
     connection_workspace.read_secret.assert_not_called()
 
 
-@pytest.mark.parametrize("role", ["ws_api", "ws_access"])
-def test_connection_alias_cannot_resolve_an_oauth2_secret(client: TestClient, connection_workspace: SimpleNamespace, role: str) -> None:
-    connection_workspace.connections[0]["secretRef"] = connection_workspace.oauth2[0]["secretRef"]
-    response = client.get("/workspaces/ws-alice?resolve_connections=postgres:pg0", headers=headers(role))
-
+@pytest.mark.parametrize("protected", ["oauth2", "invalid-oauth2", "vcluster"])
+@pytest.mark.parametrize("selector", ["*", "*:*", "custom:*", "*:alias", "custom:alias"])
+def test_aliases_cannot_bypass_protected_secret_policy(client, connection_workspace, protected, selector):
+    workspace = connection_workspace
+    ref = workspace.oauth2[0]["secretRef"] if protected != "vcluster" else workspace.connections[4]["secretRef"]
+    if protected == "invalid-oauth2":
+        del workspace.oauth2[0]["issuerUrl"]
+    workspace.connections[:] = [*workspace.connections[4:5], {"name": "alias", "type": "custom", "ready": True, "secretRef": ref}]
+    response = client.get("/workspaces/ws-alice", params={"resolve_connections": selector}, headers=headers("ws_access"))
     assert response.status_code == 200
-    entry = response.json()["datalab"]["connections"][0]
-    assert entry["resolution_error"] == "oauth2_reference"
-    assert "credentials" not in entry
-    connection_workspace.read_secret.assert_not_called()
+    assert all("credentials" not in entry for entry in response.json()["datalab"]["connections"])
+    workspace.read_secret.assert_not_called()
 
 
-@pytest.mark.parametrize("resolve", [False, True])
-def test_html_uses_explicit_connection_resolution(
-    client: TestClient, connection_workspace: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, resolve: bool
-) -> None:
-    connection_workspace.datalab.status["sessions"] = [
-        {"name": "notebook", "state": "started", "phase": "Running", "url": "https://notebook.example.org/workspace"},
-        {"name": "pending", "state": "started", "phase": "Pending"},
-    ]
-    monkeypatch.setattr(config, "UI_MODE", "ui")
-    monkeypatch.setattr(views, "templates", Jinja2Templates(directory=Path("workspace_ui/luigi-shell")))
-    request_headers = {**headers("ws_access"), "Accept": "text/html"}
-    query = "?resolve_connections=*&resolve_oauth2=*" if resolve else "?resolve_connections=none"
-    response = client.get(f"/workspaces/ws-alice{query}", headers=request_headers)
-
+@pytest.mark.parametrize("roles", [["ws_access"], ["ws_admin"], ["ws_api", "ws_access"], ["ws_api", "ws_admin"]])
+def test_backend_s3_remains_available_to_human_workspace_roles(client, connection_workspace, roles):
+    response = client.get("/workspaces/ws-alice", headers=headers(*roles))
     assert response.status_code == 200
-    match = re.search(r"const workspaceData = '([^']+)'", response.text)
-    assert match is not None
-    data = json.loads(base64.b64decode(match[1]))
-    endpoint_match = re.search(r"const endpointsData = '([^']+)'", response.text)
-    assert endpoint_match is not None
-    assert json.loads(base64.b64decode(endpoint_match[1])) == [
-        {"id": "Datalab (notebook)", "url": "https://notebook.example.org/workspace"}
-    ]
-    assert ("credentials" in data["datalab"]["connections"][4]) is resolve
-    assert ("credentials" in data["datalab"]["oauth2"][0]) is resolve
-    assert response.headers["cache-control"] == "no-store"
-    assert connection_workspace.read_secret.call_count == (9 if resolve else 0)
-
-
-def test_missing_connection_status_does_not_read_secrets(client: TestClient, connection_workspace: SimpleNamespace) -> None:
-    connection_workspace.connections.clear()
-    connection_workspace.oauth2.clear()
-    response = client.get("/workspaces/ws-alice?resolve_connections=*&resolve_oauth2=*", headers=headers("ws_access"))
-
-    assert response.status_code == 200
-    assert "credentials" not in response.json()["storage"]
-    assert response.json()["datalab"]["connections"] == []
-    assert response.json()["datalab"]["oauth2"] == []
-    connection_workspace.read_secret.assert_not_called()
-
-
-def test_storage_credentials_use_published_endpoint_and_region(client: TestClient, connection_workspace: SimpleNamespace) -> None:
-    connection_workspace.connections[-1]["endpoint"] = "https://published-s3.example.org/storage"
-    connection_workspace.connections[-1]["region"] = "published-region"
-
-    response = client.get("/workspaces/ws-alice", headers=headers("ws_api"))
-
-    assert response.status_code == 200
-    assert response.json()["storage"]["credentials"]["endpoint"] == "https://published-s3.example.org/storage"
-    assert response.json()["storage"]["credentials"]["region"] == "published-region"
-    assert response.json()["datalab"]["connections"][-1]["region"] == "published-region"
+    assert response.json()["storage"]["credentials"]["secret"] == S3_VALUE
     connection_workspace.read_secret.assert_called_once_with("ws-alice-s3", "workspace")
 
 
-@pytest.mark.parametrize("field", ["endpoint", "region"])
-def test_storage_credentials_do_not_replace_missing_status_data(
-    client: TestClient, connection_workspace: SimpleNamespace, field: str
-) -> None:
-    del connection_workspace.connections[-1][field]
+def test_proxy_credentials_use_actual_workspace_and_original_bearer(client, proxy_workspace):
+    request_headers = proxy_workspace.headers()
+    response = client.get("/workspaces/ws-alice?resolve_connections=*", headers=request_headers)
+    assert response.status_code == 200
+    data = response.json()
+    primary = data["datalab"]["connections"][-1]
+    assert primary["endpoint"] == "https://proxy.example.org/s3"
+    assert primary["type"] == "s3-export"
+    assert primary["bucket"] == "project-a"
+    assert primary["scope"] == "ws-alice:s3_project-a"
+    assert primary["region"] == "us-east-1"
+    assert primary["expiration"] == datetime.fromtimestamp(proxy_workspace.claims["exp"], UTC).isoformat().replace("+00:00", "Z")
+    assert primary["credentials"]["AWS_ACCESS_KEY_ID"] == primary["credentials"]["AWS_SECRET_ACCESS_KEY"] == "ws-alice.s3.project-a"
+    assert primary["credentials"]["AWS_SESSION_TOKEN"] == request_headers["Authorization"].removeprefix("Bearer ")
+    assert "credentials" not in data["storage"]
+    assert "secret_ref" not in primary
+    assert response.headers["cache-control"] == "no-store"
+    assert all(call.args[0] != "ws-alice-s3" for call in proxy_workspace.read_secret.call_args_list)
+    assert proxy_workspace.read_secret.call_count == 4
+    assert S3_VALUE not in response.text
+    proxy_workspace.mint.assert_not_called()
 
+
+def test_s3_alias_cannot_expose_backend_credentials(client, proxy_workspace):
+    proxy_workspace.connections.append({**proxy_workspace.connections[-1], "type": "custom", "name": "alias"})
+    response = client.get("/workspaces/ws-alice?resolve_connections=custom:alias", headers=proxy_workspace.headers())
+    assert response.status_code == 200
+    alias = next(entry for entry in response.json()["datalab"]["connections"] if entry["name"] == "alias")
+    assert "credentials" not in alias
+    assert alias["resolution_error"] == "s3_export_required"
+    proxy_workspace.read_secret.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [
+        None,
+        {},
+        {"ready": False},
+        {"ready": True, "endpoint": "https://proxy.example.org"},
+        {"ready": True, "region": "k", "endpoint": "javascript:bad"},
+    ],
+)
+def test_unavailable_proxy_never_falls_back_to_backend(client, connection_workspace, proxy):
+    connection_workspace.datalab.status["s3"] = proxy
     response = client.get("/workspaces/ws-alice", headers=headers("ws_api"))
-
     assert response.status_code == 200
     assert "credentials" not in response.json()["storage"]
-    assert response.json()["datalab"]["connections"][-1]["credentials"]["AWS_SECRET_ACCESS_KEY"] == S3_VALUE
+    primary = response.json()["datalab"]["connections"][-1]
+    assert "credentials" not in primary
+    assert primary["resolution_error"] == "s3_proxy_unavailable"
+    assert "endpoint" not in primary
+    assert S3_VALUE not in response.text
+    connection_workspace.read_secret.assert_not_called()
+    connection_workspace.mint.assert_not_called()
 
 
-def test_storage_credentials_require_standard_aws_keys(client: TestClient, connection_workspace: SimpleNamespace) -> None:
-    connection_workspace.secrets["ws-alice-s3"].data = {
-        "username": base64.b64encode(b"test-access-key").decode(),
-        "password": base64.b64encode(S3_VALUE.encode()).decode(),
-    }
-
-    response = client.get("/workspaces/ws-alice", headers=headers("ws_api"))
-
+@pytest.mark.parametrize("roles", [["ws_api"], ["ws_access"], ["ws_admin"], ["ws_admin", "ws_api"], ["ws_api", "s3_other"]])
+@pytest.mark.parametrize("global_admin", [False, True])
+def test_s3_export_needs_actual_api_and_export_roles(client, proxy_workspace, roles, global_admin):
+    response = client.get(
+        "/workspaces/ws-alice?resolve_connections=s3-export:project-a", headers=headers(*roles, global_admin=global_admin)
+    )
     assert response.status_code == 200
-    assert "credentials" not in response.json()["storage"]
+    export = response.json()["datalab"]["connections"][-1]
+    assert export["resolution_error"] == "s3_export_not_permitted"
+    assert "credentials" not in export
+    proxy_workspace.read_secret.assert_not_called()
+    proxy_workspace.mint.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["removed", "role", "scope", "accessKeyId", "bucket", "ready", "endpoint"])
+def test_s3_export_stale_or_invalid_status_does_not_return_credentials(client, proxy_workspace, change):
+    published = proxy_workspace.datalab.status["s3"]
+    if change == "removed":
+        proxy_workspace.datalab.spec["s3"]["exports"].clear()
+    elif change == "endpoint":
+        published["endpoint"] = "javascript:bad"
+    else:
+        published["profiles"][0][change] = False if change == "ready" else "other"
+    response = client.get("/workspaces/ws-alice?resolve_connections=s3-export:project-a", headers=proxy_workspace.headers())
+    assert response.status_code == 200
+    export = response.json()["datalab"]["connections"][-1]
+    assert export["resolution_error"] == "s3_proxy_unavailable"
+    assert "credentials" not in export
+    proxy_workspace.read_secret.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"exp": 1}, {"iss": "https://wrong.example.org"}, {"aud": ["workspace-api"]}, {"sub": ""}])
+def test_proxy_requires_valid_workspace_keycloak_token(client, proxy_workspace, change):
+    response = client.get("/workspaces/ws-alice", headers=proxy_workspace.headers({**proxy_workspace.claims, **change}))
+    assert response.status_code in (401, 502)
+    proxy_workspace.read_secret.assert_not_called()
+    proxy_workspace.mint.assert_not_called()
 
 
 @pytest.mark.parametrize(
     "selectors, expected",
     [
-        (["s3:primary"], {"ws-alice-s3"}),
         (["s3:*"], {"ws-alice-s3"}),
-        (["postgres:pg0", "s3:primary", "postgres:*"], {"ws-alice-pg0", "ws-alice-s3"}),
-        (["*:pg0"], {"ws-alice-pg0", "external-catalog"}),
-        (["custom:*"], {"external-catalog", "ws-alice-catalog"}),
-        (["s3:missing"], set()),
+        (["postgres:pg0", "*:cache"], {"ws-alice-pg0", "ws-alice-cache"}),
         (["none"], set()),
-        (["xxx", "yyy"], set()),
+        (["s3:missing"], set()),
     ],
 )
-def test_selectors_only_read_matching_secrets(client: TestClient, connection_workspace: SimpleNamespace, selectors, expected) -> None:
-    connection_workspace.connections.append(
-        {
-            "name": "pg0",
-            "type": "custom",
-            "ready": True,
-            "secretRef": {"name": "external-catalog", "namespace": "runtime"},
-        }
-    )
+def test_only_selected_service_secrets_are_read(client, connection_workspace, selectors, expected):
     response = client.get(
         "/workspaces/ws-alice", params=[("resolve_connections", value) for value in selectors], headers=headers("ws_access")
     )
-
     assert response.status_code == 200
     assert {call.args[0] for call in connection_workspace.read_secret.call_args_list} == expected
-    assert connection_workspace.read_secret.call_count == len(expected)
-    if "external-catalog" in expected:
-        connection_workspace.read_secret.assert_any_call("external-catalog", "runtime")
 
 
-def test_default_resolves_only_primary_s3(client: TestClient, connection_workspace: SimpleNamespace) -> None:
-    response = client.get("/workspaces/ws-alice", headers=headers("ws_api"))
-
-    assert response.status_code == 200
-    data = response.json()
-    assert data["storage"]["credentials"]["secret"] == S3_VALUE
-    assert len(data["datalab"]["connections"]) == 7
-    assert all("credentials" not in entry for entry in data["datalab"]["oauth2"])
-    assert data["datalab"]["memberships"] == data["datalab"]["stores"] == data["datalab"]["sessions"] == []
-    assert "resource_usage" not in data
-    connection_workspace.read_secret.assert_called_once_with("ws-alice-s3", "workspace")
-
-
-def test_unready_primary_s3_does_not_read_any_secret(client: TestClient, connection_workspace: SimpleNamespace) -> None:
-    connection_workspace.connections[-1]["ready"] = False
-    connection_workspace.secrets["ws-alice-datalab"] = connection_workspace.secrets["ws-alice-s3"]
-    response = client.get("/workspaces/ws-alice", headers=headers("ws_api"))
-
-    assert response.status_code == 200
-    data = response.json()
-    assert "credentials" not in data["storage"]
-    assert data["status"] == "provisioning"
-    assert data["datalab"]["connections"][-1]["resolution_error"] == "not_ready"
-    connection_workspace.read_secret.assert_not_called()
-
-
-def test_store_instances_keep_databases_with_the_same_name(client: TestClient, connection_workspace: SimpleNamespace) -> None:
-    connection_workspace.datalab.spec["databases"] = {
-        "pg0": {"names": ["analytics"]},
-        "pg1": {"names": ["analytics"]},
-    }
-    response = client.get("/workspaces/ws-alice?view=management&resolve_connections=none", headers=headers("ws_access"))
-    assert response.status_code == 200
-    stores = response.json()["datalab"]["stores"]
-    assert {(store["type"], store["instance"], store["name"]) for store in stores} == {
-        ("database", "pg0", "analytics"),
-        ("database", "pg1", "analytics"),
-        ("document", "docs", "docs"),
-        ("cache", "cache", "cache"),
-    }
-
-
-def test_bucket_request_list_reports_kubernetes_access_error(
-    client: TestClient, connection_workspace: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(views, "_extract_relevant_bucket_access_requests", _extract_relevant_bucket_access_requests)
-    storage_api = mock.Mock()
-    storage_api.get.side_effect = ApiException(status=403)
-    monkeypatch.setattr(views, "_res_required", lambda *_args: storage_api)
-    response = client.get("/workspaces/ws-alice?resolve_connections=none", headers=headers("ws_access"))
-
-    assert response.status_code == 502
-    assert response.json()["detail"] == "Listing bucket access requests failed"
-
-
-def test_dashboard_stores_use_only_published_instances(client: TestClient, connection_workspace: SimpleNamespace) -> None:
-    response = client.get("/workspaces/ws-alice?resolve_connections=none", headers=headers("ws_access"))
-    assert response.status_code == 200
-    assert {(item["type"], item["name"], item["instance"]) for item in response.json()["datalab"]["stores"]} == {
-        ("database", "pg0", "pg0"),
-        ("document", "mongo-docs", "mongo-docs"),
-        ("cache", "redis-cache", "redis-cache"),
-    }
-    assert all("storage" not in item for item in response.json()["datalab"]["stores"])
-    connection_workspace.connections.clear()
-    response = client.get("/workspaces/ws-alice?resolve_connections=none", headers=headers("ws_access"))
-    assert response.json()["datalab"]["stores"] == []
-
-
-@pytest.mark.parametrize("section", ["connections", "oauth2"])
 @pytest.mark.parametrize(
     "failure, expected",
     [("not_ready", "not_ready"), ("missing", "secret_not_found"), ("forbidden", "secret_unavailable"), ("invalid", "invalid_secret")],
 )
-def test_failed_credential_resolution_keeps_metadata_and_other_connections(client, connection_workspace, section, failure, expected):
-    entry = getattr(connection_workspace, section)[0]
-    secret_name = entry["secretRef"]["name"]
+def test_service_resolution_failures_preserve_other_connections(client, connection_workspace, failure, expected):
+    workspace = connection_workspace
     if failure == "not_ready":
-        entry["ready"] = False
+        workspace.connections[0]["ready"] = False
     elif failure == "missing":
-        del connection_workspace.secrets[secret_name]
+        del workspace.secrets["ws-alice-pg0"]
     elif failure == "invalid":
-        connection_workspace.secrets[secret_name].data = {"password": "!invalid!"}
+        workspace.secrets["ws-alice-pg0"].data = {"password": "!invalid!"}
     else:
 
-        def read_secret(name: str, _namespace: str) -> SimpleNamespace | None:
-            if name == secret_name:
+        def secret(name, namespace) -> SimpleNamespace | None:
+            if name == "ws-alice-pg0":
                 raise ApiException(status=403)
-            return connection_workspace.secrets.get(name)
+            return workspace.secrets.get(name)
 
-        connection_workspace.read_secret.side_effect = read_secret
+        workspace.read_secret.side_effect = secret
+    response = client.get("/workspaces/ws-alice?resolve_connections=*", headers=headers("ws_access"))
+    assert response.status_code == 200
+    assert response.json()["datalab"]["connections"][0]["resolution_error"] == expected
+    assert response.json()["datalab"]["connections"][1]["credentials"] == {"password": "test-value"}
 
+
+def test_html_and_debug_logs_do_not_export_oauth_or_log_bearers(client, proxy_workspace, ui_templates, monkeypatch, caplog):
+    monkeypatch.setattr(config, "AUTH_DEBUG", True)
+    request_headers = {**proxy_workspace.headers(), "Accept": "text/html"}
+    response = client.get("/workspaces/ws-alice?resolve_connections=*&resolve_oauth2=*", headers=request_headers)
+    assert response.status_code == 200
+    encoded = re.search(r"const workspaceData = '([^']+)'", response.text)
+    data = json.loads(base64.b64decode(encoded[1]))
+    assert "credentials" not in data["datalab"]["oauth2"][0]
+    token = request_headers["Authorization"].removeprefix("Bearer ")
+    assert token not in caplog.text
+    assert token not in client.get("/debug", headers=request_headers).text
+
+
+@pytest.mark.parametrize("selector", [None, "*", "*:*", "s3:primary", "*:primary"])
+def test_legacy_s3_field_cannot_export_oauth_secret_alias(client, connection_workspace, selector):
+    connection_workspace.connections[-1]["secretRef"] = connection_workspace.oauth2[0]["secretRef"]
     response = client.get(
         "/workspaces/ws-alice",
-        params={
-            "resolve_connections": "*" if section == "connections" else "none",
-            "resolve_oauth2": "*" if section == "oauth2" else "none",
-        },
-        headers=headers("ws_admin"),
+        params={"resolve_connections": selector} if selector is not None else {},
+        headers=headers("ws_admin", global_admin=True),
     )
     assert response.status_code == 200
-    entries = response.json()["datalab"][section]
-    failed = entries[0]
-    assert failed["name"] == entry["name"]
-    assert failed["secret_ref"] == entry["secretRef"]
-    assert "credentials" not in failed
-    assert failed["resolution_error"] == expected
-    assert entries[1]["credentials"] == (
-        {"password": "test-value"} if section == "connections" else {"clientID": "catalog-integration", "clientSecret": "test-value"}
-    )
-    if section == "oauth2":
-        assert failed["issuer_url"] == entry["issuerUrl"]
-    if failure == "not_ready":
-        assert all(call.args[0] != secret_name for call in connection_workspace.read_secret.call_args_list)
+    assert "credentials" not in response.json()["storage"]
+    primary = response.json()["datalab"]["connections"][-1]
+    assert primary["resolution_error"] == "oauth2_server_only"
+    assert "credentials" not in primary
+    assert all(call.args[0] != "ws-alice-oauth-client" for call in connection_workspace.read_secret.call_args_list)
+
+
+@pytest.mark.parametrize("change", ["removed", "namespace", "role", "hibernated"])
+def test_stale_profile_status_does_not_resolve_credentials(client, connection_workspace, change):
+    settings = connection_workspace.datalab.spec["vclusters"]["vc0"]
+    if change == "removed":
+        settings["groups"].clear()
+    elif change == "hibernated":
+        settings["hibernated"] = True
+    else:
+        settings["groups"][0][change] = "different"
+    response = client.get("/workspaces/ws-alice?resolve_connections=vcluster:vc0-demo", headers=headers("ws_access", "vclusters_vc0_demo"))
+    assert response.status_code == 200
+    assert response.json()["datalab"]["connections"][5]["resolution_error"] == "profile_not_permitted"
+    connection_workspace.read_secret.assert_not_called()
+
+
+def test_api_schema_exposes_public_oauth_and_expiring_s3_sessions(client):
+    schema = client.get("/openapi.json").json()
+    models = schema["components"]["schemas"]
+    assert set(models["OAuth2Connection"]["properties"]) == {"name", "type", "ready", "issuer_url"}
+    assert {"session_token", "expiration", "region"} <= models["Credentials"]["properties"].keys()
+    assert "expiration" in models["Connection"]["properties"]
+    assert not any("/sessions" in path for path in schema["paths"])

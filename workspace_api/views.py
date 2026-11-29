@@ -9,8 +9,7 @@ import logging
 import re
 import uuid
 from collections.abc import Mapping, Sequence
-from datetime import datetime
-from decimal import Decimal
+from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -20,13 +19,12 @@ import kubernetes.client.rest
 import requests
 from authlib.jose import JoseError, JsonWebToken
 from fastapi import HTTPException, Path, Query, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse
 from kubernetes import client as k8s_client
 from kubernetes import config as k8s_config
 from kubernetes.client.rest import ApiException
 from kubernetes.dynamic import DynamicClient
 from kubernetes.dynamic.exceptions import ResourceNotFoundError
-from kubernetes.utils.quantity import parse_quantity
 from pydantic import ValidationError
 from slugify import slugify
 
@@ -34,7 +32,6 @@ from workspace_api import app, config, templates
 
 from .models import (
     RESOURCE_NAME_PATTERN,
-    SESSION_NAME_PATTERN,
     Bucket,
     BucketAccessRequest,
     BucketLifecycleRule,
@@ -47,11 +44,8 @@ from .models import (
     Endpoint,
     Membership,
     MembershipRole,
+    OAuth2Client,
     OAuth2Connection,
-    Session,
-    SessionCreate,
-    SessionState,
-    SessionStateUpdate,
     Storage,
     Store,
     StoreType,
@@ -60,17 +54,20 @@ from .models import (
     VCluster,
     VClusterGroup,
     VClusterGroupCreate,
+    Volume,
+    VolumeBinding,
+    VolumeCreate,
     Workspace,
     WorkspaceCreate,
     WorkspaceEdit,
     WorkspaceListItem,
-    WorkspaceListSession,
     WorkspaceProviderOptions,
     WorkspaceProviderSelection,
     WorkspaceStatus,
     WorkspaceToken,
     validate_resource_name,
 )
+from .volumes import OBJECT_API, REMOVALS_ANNOTATION, VolumeInventory, VolumeRemoval, field, removals
 
 logger = logging.getLogger(__name__)
 
@@ -79,20 +76,6 @@ def _with_prefix(name: str) -> str:
     p = (config.PREFIX_FOR_NAME or "").strip()
     p = p.rstrip("-")
     return f"{p}-{name}" if p else name
-
-
-DEFAULT_MAX_SESSIONS = 3
-
-
-def _max_sessions() -> int:
-    raw = config.MAX_SESSIONS
-    try:
-        value = int(str(raw).strip())
-    except (TypeError, ValueError):
-        logger.warning("Invalid MAX_SESSIONS=%r; using %s.", raw, DEFAULT_MAX_SESSIONS)
-        return DEFAULT_MAX_SESSIONS
-
-    return max(0, value)
 
 
 def _workspace_name_pattern() -> str:
@@ -125,7 +108,7 @@ WORKSPACE_NAME_PATTERN = _workspace_name_pattern()
 workspace_path_type = Path(..., pattern=WORKSPACE_NAME_PATTERN)
 
 API_STORAGE = "pkg.internal/v1beta1"
-API_DATALAB = "pkg.internal/v1beta2"
+API_DATALAB = "versioneer.at/v1"
 API_ENVIRONMENT = "apiextensions.crossplane.io/v1beta1"
 API_COMPOSITION = "apiextensions.crossplane.io/v1"
 KIND_ENVIRONMENT = "EnvironmentConfig"
@@ -133,10 +116,7 @@ KIND_COMPOSITION = "Composition"
 KIND_STORAGE = "Storage"
 KIND_DATALAB = "Datalab"
 CRD_STORAGE = "storages.pkg.internal"
-CRD_DATALAB = "datalabs.pkg.internal"
-DEFAULT_SESSION_NAME = "default"
-SESSION_STATE_STARTED = SessionState.STARTED.value
-SESSION_STATE_STOPPED = SessionState.STOPPED.value
+CRD_DATALAB = "datalabs.versioneer.at"
 STORAGE_ENVIRONMENT_LABEL = "storages.pkg.internal/name"
 DATALAB_ENVIRONMENT_LABEL = "datalabs.pkg.internal/name"
 STORAGE_BACKEND_LABEL = "storages.pkg.internal/backend"
@@ -145,6 +125,9 @@ DATALAB_BACKEND_LABEL = "datalabs.pkg.internal/backend"
 
 @app.on_event("startup")
 async def load_k8s_config() -> None:
+    if config.AUTH_MODE not in {"gateway", "no"}:
+        message = "AUTH_MODE must be 'gateway' or 'no'."
+        raise ValueError(message)
     _configured_store_types()
     try:
         k8s_config.load_kube_config()
@@ -262,12 +245,21 @@ def _workspace_permissions(request: Request, workspace_name: str) -> set[UserPer
         workspace_perms |= user_ctx["workspaces"]["*"]
     if workspace_name in user_ctx["workspaces"]:
         workspace_perms |= user_ctx["workspaces"][workspace_name]
+    if "ws_admin" not in _workspace_roles(request, workspace_name):
+        workspace_perms.discard(UserPermission.ISSUE_TOKENS)
     return workspace_perms
 
 
 def _require_workspace_permission(request: Request, workspace_name: str, permission: UserPermission) -> None:
     if permission not in _workspace_permissions(request, workspace_name):
         raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Forbidden")
+
+
+def _workspace_roles(request: Request, workspace_name: str) -> set[str]:
+    resources = getattr(request.state, "token_claims", {}).get("resource_access", {})
+    access = resources.get(workspace_name, {}) if isinstance(resources, dict) else {}
+    roles = access.get("roles", []) if isinstance(access, dict) else []
+    return {role for role in roles if isinstance(role, str)} if isinstance(roles, list) else set()
 
 
 def _require_admin(request: Request) -> None:
@@ -411,67 +403,6 @@ def _resource_name(obj: Any) -> str | None:
     return _clean_str(getattr(metadata, "name", None))
 
 
-def _session_name(item: Any) -> str | None:
-    if isinstance(item, dict):
-        return _clean_str(item.get("name"))
-    return None
-
-
-def _session_state(item: Any) -> str | None:
-    if isinstance(item, dict):
-        state = item.get("state", SESSION_STATE_STARTED)
-        if state in (SESSION_STATE_STARTED, SESSION_STATE_STOPPED):
-            return state
-    return None
-
-
-def _session_item(name: str, state: str | SessionState) -> dict[str, str]:
-    return {"name": name, "state": getattr(state, "value", state)}
-
-
-def _initial_sessions_for_mode(session_mode: str) -> list[dict[str, str]]:
-    match session_mode.strip().lower():
-        case "on":
-            return [_session_item(DEFAULT_SESSION_NAME, SESSION_STATE_STARTED)]
-        case "auto":
-            return [_session_item(DEFAULT_SESSION_NAME, SESSION_STATE_STOPPED)]
-        case _:
-            return []
-
-
-def _session_declarations(spec: dict[str, Any]) -> list[Any]:
-    sessions = spec.get("sessions") or []
-    return sessions if isinstance(sessions, list) else []
-
-
-def _find_session(sessions: Sequence[Any], session_id: str) -> Any | None:
-    for session in sessions:
-        if _session_name(session) == session_id:
-            return session
-    return None
-
-
-def _session_index(sessions: Sequence[Any], session_id: str) -> int | None:
-    for index, session in enumerate(sessions):
-        if _session_name(session) == session_id:
-            return index
-    return None
-
-
-def _session_state_patch(sessions: Sequence[Any], session_id: str, state: str | SessionState) -> list[dict[str, Any]]:
-    index = _session_index(sessions, session_id)
-    if index is None:
-        return []
-
-    return [
-        {
-            "op": "replace" if "state" in sessions[index] else "add",
-            "path": f"/spec/sessions/{index}/state",
-            "value": getattr(state, "value", state),
-        }
-    ]
-
-
 def _datalab_status(datalab: Any) -> dict[str, Any]:
     st = getattr(datalab, "status", None)
     if st is None:
@@ -481,63 +412,6 @@ def _datalab_status(datalab: Any) -> dict[str, Any]:
     if hasattr(st, "to_dict"):
         return st.to_dict()
     return {}
-
-
-def _session_status_entries(datalab: Any) -> dict[str, dict[str, Any]]:
-    sessions = _datalab_status(datalab).get("sessions") or []
-    if isinstance(sessions, list):
-        return {name: item for item in sessions if isinstance(item, dict) and (name := _session_name(item))}
-    return {}
-
-
-def _session_status_payload(datalab: Any, session_id: str) -> dict[str, Any]:
-    return _session_status_entries(datalab).get(session_id, {})
-
-
-def _session_runtime_ready(payload: dict[str, Any]) -> bool:
-    return bool(_http_url(payload.get("url")) and payload.get("state") == SESSION_STATE_STARTED and payload.get("phase") == "Running")
-
-
-def _sessions_from_datalab(datalab: Any, *, management: bool = False) -> list[Session]:
-    items = list(_session_declarations(_to_spec_dict(datalab) or {})) if management else []
-    published = _session_status_entries(datalab)
-    declared_names = {_session_name(item) for item in items}
-    items.extend({"name": name, "state": payload.get("state")} for name, payload in published.items() if name not in declared_names)
-
-    sessions: list[Session] = []
-    seen: set[str] = set()
-    for item in items:
-        name = _session_name(item)
-        if not name or name in seen:
-            continue
-        seen.add(name)
-
-        state_value = _session_state(item)
-        if state_value is None:
-            logger.warning("Skipping session '%s': invalid state.", name)
-            continue
-        state = SessionState(state_value)
-
-        payload = published.get(name, {})
-        url = _http_url(payload.get("url"))
-        pvc_size = _parse_storage_quantity(payload.get("pvcSize"))
-
-        try:
-            sessions.append(
-                Session(
-                    name=name,
-                    state=state,
-                    url=url,
-                    ready=state == SessionState.STARTED and _session_runtime_ready(payload),
-                    phase=_clean_str(payload.get("phase")),
-                    message=_clean_str(payload.get("message")),
-                    pvc_size=_format_storage_quantity(pvc_size[1]) if pvc_size is not None else None,
-                )
-            )
-        except ValueError as e:
-            logger.warning("Skipping invalid session declaration %r: %s", item, e)
-
-    return sessions
 
 
 def _bucketname_from(d: dict) -> str | None:
@@ -602,35 +476,19 @@ def _dedup_preserve(items: list[str]) -> list[str]:
     return out
 
 
-def _store_field_for_type(store_type: StoreType) -> str:
-    return {
-        StoreType.DATABASE: "databases",
-        StoreType.CACHE: "cacheStores",
-        StoreType.DOCUMENT: "documentStores",
-    }[store_type]
-
-
-def _default_storage_for_type(store_type: StoreType) -> str:
-    return {
-        StoreType.DATABASE: "1Gi",
-        StoreType.CACHE: "1Gi",
-        StoreType.DOCUMENT: "10Gi",
-    }[store_type]
+STORE_TYPES = {"postgres": StoreType.DATABASE, "valkey": StoreType.CACHE}
+STORE_PROVIDER_TYPES = {value: key for key, value in STORE_TYPES.items()}
 
 
 def _configured_store_types() -> list[StoreType]:
-    supported = {
-        "postgres": StoreType.DATABASE,
-        "redis": StoreType.CACHE,
-        "mongo": StoreType.DOCUMENT,
-    }
+    supported = STORE_TYPES
     enabled = set()
     for raw_entry in config.STORES.split(","):
         entry = raw_entry.strip().lower()
         if not entry:
             continue
         if entry not in supported:
-            message = "STORES must contain postgres, redis, or mongo."
+            message = "STORES must contain postgres or valkey."
             raise ValueError(message)
         enabled.add(supported[entry])
     return [store_type for store_type in StoreType if store_type in enabled]
@@ -638,37 +496,6 @@ def _configured_store_types() -> list[StoreType]:
 
 def _available_store_types(datalab_installed: bool) -> list[StoreType]:
     return _configured_store_types() if datalab_installed else []
-
-
-def _stores_from_map(
-    spec: dict[str, Any],
-    field: str,
-    store_type: StoreType,
-    creation_timestamp: datetime | None,
-) -> list[Store]:
-    stores: list[Store] = []
-    items = spec.get(field) or {}
-    if not isinstance(items, dict):
-        return stores
-
-    for name, cfg in items.items():
-        store_name = str(name or "").strip()
-        if not store_name:
-            continue
-        storage = None
-        if isinstance(cfg, dict):
-            storage = _clean_str(cfg.get("storage"))
-        stores.append(
-            Store(
-                name=store_name,
-                type=store_type,
-                instance=store_name,
-                storage=storage,
-                backup_storage=None,
-                creation_timestamp=creation_timestamp,
-            )
-        )
-    return stores
 
 
 def _perm_from_str(s: str | None) -> BucketPermission:
@@ -858,42 +685,140 @@ def _matches_connection_selector(connection: CredentialReference, selectors: Seq
     )
 
 
-def _oauth2_from_datalab(datalab: Any, workspace_name: str, *, resolve: Sequence[str]) -> list[OAuth2Connection]:
+def _oauth2_from_datalab(datalab: Any, workspace_name: str) -> list[OAuth2Connection]:
     connections = []
     for entry in _datalab_status(datalab).get("oauth2") or []:
         if not isinstance(entry, dict):
             continue
         try:
-            connection = OAuth2Connection.model_validate(
-                {
-                    **{key: entry[key] for key in ("name", "type", "ready") if key in entry},
-                    "issuer_url": entry.get("issuerUrl"),
-                    "secret_ref": entry.get("secretRef"),
-                }
+            connections.append(
+                OAuth2Connection.model_validate(
+                    {
+                        **{key: entry[key] for key in ("name", "type", "ready") if key in entry},
+                        "issuer_url": entry.get("issuerUrl"),
+                    }
+                )
             )
         except ValidationError:
             logger.warning("Ignoring invalid OAuth2 metadata for workspace '%s'.", workspace_name)
-            continue
-        if _matches_connection_selector(connection, resolve):
-            _resolve_connection(connection)
-        connections.append(connection)
     return connections
 
 
-def _connections_from_datalab(
-    datalab: Any, workspace_name: str, *, resolve: Sequence[str], oauth2_refs: set[tuple[str, str]]
-) -> list[Connection]:
-    entries = _datalab_status(datalab).get("connections") or []
+def _secret_ref_key(entry: Mapping[str, Any]) -> tuple[str, str] | None:
+    ref = entry.get("secretRef")
+    if isinstance(ref, dict) and isinstance(ref.get("namespace"), str) and isinstance(ref.get("name"), str):
+        return ref["namespace"], ref["name"]
+    return None
+
+
+def _vcluster_connection_permitted(entry: Mapping[str, Any], datalab: Any, roles: set[str]) -> bool:
+    instance, group = entry.get("instance"), entry.get("group")
+    settings = ((_to_spec_dict(datalab) or {}).get("vclusters") or {}).get(instance)
+    if not isinstance(settings, dict) or settings.get("hibernated") or not isinstance(group, str):
+        return False
+    if f"vclusters_{instance}_{group}" not in roles:
+        return False
+    if group == "cluster-admin":
+        return "ws_admin" in roles and entry.get("role") == "cluster-admin" and entry.get("targetNamespace") == "*"
+    return any(
+        profile.get("name") == group
+        and profile.get("role") in {"view", "edit", "admin"}
+        and entry.get("targetNamespace") == profile.get("namespace")
+        and entry.get("role") == profile.get("role")
+        for profile in settings.get("groups") or []
+    )
+
+
+def _proxy_only(request: Request, workspace_name: str) -> bool:
+    roles = _workspace_roles(request, workspace_name)
+    return "ws_api" in roles and not roles.intersection({"ws_access", "ws_admin"})
+
+
+def _resolve_proxy_connection(connection: Connection, request: Request, workspace_name: str, datalab: Any) -> None:
+    client = _workspace_oauth_client(workspace_name, datalab)
+    metadata = _discover_oauth_metadata(client.issuer_url)
+    claims = _verified_workspace_claims(getattr(request.state, "access_token", ""), client, _workspace_signing_keys(metadata))
+    if (
+        not _payload_has_audience(claims, client.name)
+        or not _payload_has_audience(claims, config.AUTH_AUDIENCE)
+        or not {"ws_api", f"s3_{connection.name}"}.issubset(_workspace_roles(request, workspace_name))
+    ):
+        raise HTTPException(status_code=HTTPStatus.UNAUTHORIZED, detail={"error": "invalid_workspace_token"})
+    connection.expiration = datetime.fromtimestamp(claims["exp"], UTC)
+    connection.credentials = {
+        "AWS_ACCESS_KEY_ID": f"{workspace_name}.s3.{connection.name}",
+        "AWS_SECRET_ACCESS_KEY": f"{workspace_name}.s3.{connection.name}",
+        "AWS_SESSION_TOKEN": request.state.access_token,
+        "AWS_ENDPOINT_URL": connection.endpoint or "",
+        "AWS_REGION": connection.region or "",
+    }
+
+
+def _s3_export_metadata(datalab: Any, workspace_name: str) -> list[Connection]:
+    published = _datalab_status(datalab).get("s3") or {}
+    declared = ((_to_spec_dict(datalab) or {}).get("s3") or {}).get("exports") or {}
+    if not isinstance(published, dict) or not isinstance(declared, dict):
+        return []
+    endpoint = _http_url(published.get("endpoint"))
+    connections = []
+    seen = set()
+    for entry in published.get("profiles") or []:
+        if not isinstance(entry, dict) or not isinstance(name := entry.get("name"), str) or name in seen:
+            continue
+        seen.add(name)
+        role, scope = f"s3_{name}", f"{workspace_name}:s3_{name}"
+        ready = (
+            name in declared
+            and published.get("ready") is True
+            and entry.get("ready") is True
+            and endpoint is not None
+            and entry.get("role") == role
+            and entry.get("scope") == scope
+            and entry.get("accessKeyId") == f"{workspace_name}.s3.{name}"
+            and entry.get("bucket") == name
+        )
+        # The provider's S3 clients use us-east-1; status has no region field.
+        connections.append(
+            Connection(
+                name=name,
+                type="s3-export",
+                ready=ready,
+                endpoint=endpoint,
+                region="us-east-1",
+                role=role,
+                scope=scope,
+                bucket=name,
+                credentials=None,
+                expiration=None,
+            )
+        )
+    return connections
+
+
+def _connections_from_datalab(datalab: Any, workspace_name: str, *, request: Request, resolve: Sequence[str]) -> list[Connection]:
+    status = _datalab_status(datalab)
+    entries = [entry for entry in status.get("connections") or [] if isinstance(entry, dict)]
+    roles = _workspace_roles(request, workspace_name)
+    # Build the denial set from raw metadata so invalid entries cannot enable aliases.
+    oauth2_entries = [entry for entry in status.get("oauth2") or [] if isinstance(entry, dict)]
+    oauth2_entries.extend(entry for entry in entries if entry.get("type") in {"oauth2", "client"})
+    oauth2_refs = {ref for entry in oauth2_entries if (ref := _secret_ref_key(entry))}
+    denied_vcluster_refs = {
+        ref
+        for entry in entries
+        if entry.get("type") == "vcluster" and not _vcluster_connection_permitted(entry, datalab, roles) and (ref := _secret_ref_key(entry))
+    }
+    s3_refs = {ref for entry in entries if entry.get("type") == "s3" and (ref := _secret_ref_key(entry))}
+    proxy_only = _proxy_only(request, workspace_name)
+    exports = _s3_export_metadata(datalab, workspace_name)
     connections = []
     for entry in entries:
-        if not isinstance(entry, dict):
-            continue
         try:
             connection = Connection.model_validate(
                 {
                     **{
                         key: entry[key]
-                        for key in ("name", "type", "ready", "endpoint", "region", "instance", "group", "role")
+                        for key in ("name", "type", "ready", "endpoint", "region", "instance", "group", "role", "names")
                         if key in entry
                     },
                     "secret_ref": entry.get("secretRef"),
@@ -903,11 +828,35 @@ def _connections_from_datalab(
         except ValidationError:
             logger.warning("Ignoring invalid connection metadata for workspace '%s'.", workspace_name)
             continue
-        if _matches_connection_selector(connection, resolve):
-            if (connection.secret_ref.namespace, connection.secret_ref.name) in oauth2_refs:
-                connection.resolution_error = "oauth2_reference"
-            else:
+        ref = _secret_ref_key(entry)
+        selected = _matches_connection_selector(connection, resolve)
+        if ref in oauth2_refs or connection.type in {"oauth2", "client"}:
+            if selected:
+                connection.resolution_error = "oauth2_server_only"
+        elif ref in denied_vcluster_refs or (connection.type == "vcluster" and not _vcluster_connection_permitted(entry, datalab, roles)):
+            if selected:
+                connection.resolution_error = "profile_not_permitted"
+        elif connection.secret_ref is None:
+            if selected:
+                connection.resolution_error = "secret_not_found"
+        elif proxy_only and (connection.type == "s3" or ref in s3_refs):
+            connection.endpoint, connection.region = None, None
+            if selected:
+                connection.resolution_error = "s3_export_required" if exports else "s3_proxy_unavailable"
+        elif selected:
+            if UserPermission.VIEW_CONNECTION_CREDENTIALS in _workspace_permissions(request, workspace_name):
                 _resolve_connection(connection)
+            else:
+                connection.resolution_error = "not_permitted"
+        connections.append(connection)
+    for connection in exports:
+        if _matches_connection_selector(connection, resolve):
+            if not connection.ready:
+                connection.resolution_error = "s3_proxy_unavailable"
+            elif not {"ws_api", connection.role}.issubset(roles):
+                connection.resolution_error = "s3_export_not_permitted"
+            else:
+                _resolve_proxy_connection(connection, request, workspace_name, datalab)
         connections.append(connection)
     return connections
 
@@ -916,6 +865,9 @@ def _resolve_connection(connection: CredentialReference) -> None:
     ref = connection.secret_ref
     if not connection.ready:
         connection.resolution_error = "not_ready"
+        return
+    if ref is None:
+        connection.resolution_error = "secret_not_found"
         return
     try:
         secret = fetch_secret(ref.name, ref.namespace)
@@ -932,84 +884,22 @@ def _resolve_connection(connection: CredentialReference) -> None:
         connection.resolution_error = "invalid_secret"
 
 
-_BINARY_STORAGE_UNITS = (
-    ("Ei", 1024**6),
-    ("Pi", 1024**5),
-    ("Ti", 1024**4),
-    ("Gi", 1024**3),
-    ("Mi", 1024**2),
-    ("Ki", 1024),
-)
-
-
-def _parse_storage_quantity(raw: Any) -> tuple[str, Decimal] | None:
-    value = _clean_str(raw)
-    if value is None:
-        return None
-    try:
-        parsed = parse_quantity(value)
-    except ValueError:
-        logger.warning("Ignoring invalid Kubernetes storage quantity %r.", value)
-        return None
-    if not parsed.is_finite() or parsed < 0:
-        logger.warning("Ignoring invalid Kubernetes storage quantity %r.", value)
-        return None
-    return value, parsed
-
-
-def _format_storage_quantity(value: Decimal) -> str:
-    if value == 0:
-        return "0"
-
-    for suffix, factor in _BINARY_STORAGE_UNITS:
-        quantity = value / factor
-        if quantity == quantity.to_integral_value():
-            return f"{int(quantity)}{suffix}"
-
-    return format(value.normalize(), "f")
-
-
 def _declared_stores(
     datalab_spec: dict[str, Any], available_store_types: Sequence[StoreType], dl_created_at: datetime | None
 ) -> list[Store]:
-    stores: list[Store] = []
-
-    db_hosts = (datalab_spec or {}).get("databases") or {}
-
-    if not isinstance(db_hosts, dict):
-        db_hosts = {}
-
-    seen_db: set[tuple[str, str]] = set()
-
-    if StoreType.DATABASE in available_store_types:
-        for host, host_cfg in db_hosts.items():
-            if not isinstance(host_cfg, dict):
-                continue
-            names = host_cfg.get("names") or []
-            if not isinstance(names, list):
-                continue
-            for n in names:
-                name = str(n or "").strip()
-                if not name or (host, name) in seen_db:
-                    continue
-                seen_db.add((host, name))
-                stores.append(
-                    Store(
-                        name=name,
-                        type=StoreType.DATABASE,
-                        instance=host,
-                        storage=_clean_str(host_cfg.get("storage")),
-                        backup_storage=_clean_str(host_cfg.get("backupStorage")),
-                        creation_timestamp=dl_created_at,
-                    )
-                )
-
-    if StoreType.CACHE in available_store_types:
-        stores.extend(_stores_from_map(datalab_spec, "cacheStores", StoreType.CACHE, dl_created_at))
-    if StoreType.DOCUMENT in available_store_types:
-        stores.extend(_stores_from_map(datalab_spec, "documentStores", StoreType.DOCUMENT, dl_created_at))
-
-    return stores
+    return [
+        Store(
+            name=name,
+            instance=name,
+            type=STORE_TYPES[settings["type"]],
+            storage=settings.get("storage"),
+            names=settings.get("names", ["default"]),
+            backups=settings.get("backups", False),
+            creation_timestamp=dl_created_at,
+        )
+        for name, settings in (datalab_spec.get("stores") or {}).items()
+        if settings.get("type") in STORE_TYPES and STORE_TYPES[settings["type"]] in available_store_types
+    ]
 
 
 def _combine_workspace(
@@ -1017,7 +907,6 @@ def _combine_workspace(
     workspace_name: str,
     *,
     resolve_connections: Sequence[str] = ("s3:primary",),
-    resolve_oauth2: Sequence[str] = (),
     management: bool = False,
 ) -> Workspace:
     storage_cr = _get_cr(API_STORAGE, KIND_STORAGE, workspace_name, required=False)
@@ -1089,15 +978,8 @@ def _combine_workspace(
             )
         )
 
-    sessions = _sessions_from_datalab(datalab_cr, management=management) if datalab_cr is not None else []
-
-    oauth2 = _oauth2_from_datalab(datalab_cr, workspace_name, resolve=resolve_oauth2)
-    connections = _connections_from_datalab(
-        datalab_cr,
-        workspace_name,
-        resolve=resolve_connections,
-        oauth2_refs={(connection.secret_ref.namespace, connection.secret_ref.name) for connection in oauth2},
-    )
+    oauth2 = _oauth2_from_datalab(datalab_cr, workspace_name)
+    connections = _connections_from_datalab(datalab_cr, workspace_name, request=request, resolve=resolve_connections)
     credentials: Credentials | None = None
     primary = next((connection for connection in connections if connection.type == "s3" and connection.name == "primary"), None)
     if primary and primary.credentials and primary.endpoint and primary.region and all_buckets:
@@ -1110,13 +992,19 @@ def _combine_workspace(
                 secret=secret_key,
                 endpoint=primary.endpoint,
                 region=primary.region,
+                session_token=primary.credentials.get("AWS_SESSION_TOKEN"),
+                expiration=primary.expiration,
             )
 
     metadata = getattr(storage_cr if storage_cr is not None else datalab_cr, "metadata", None)
     creation_timestamp = getattr(metadata, "creationTimestamp", None)
     version = getattr(metadata, "resourceVersion", None)
     resources = [resource for resource in (storage_cr, datalab_cr) if resource is not None]
-    ready = all(_resource_ready(resource) for resource in resources) and all(connection.ready for connection in [*connections, *oauth2])
+    ready = (
+        all(_resource_ready(resource) for resource in resources)
+        and all(connection.ready for connection in connections)
+        and all(client.ready for client in oauth2)
+    )
     workspace_status = WorkspaceStatus.READY if ready else WorkspaceStatus.PROVISIONING
 
     storage = Storage(
@@ -1139,8 +1027,7 @@ def _combine_workspace(
         available_store_types=available_store_types,
         stores=_declared_stores(datalab_spec, available_store_types, dl_created_at) if management else _published_stores(connections),
         vclusters=_vclusters_from_datalab(datalab_cr, management=management),
-        sessions=sessions,
-        max_sessions=_max_sessions(),
+        volumes=_volumes_from_datalab(datalab_cr, management=management) if UserPermission.VIEW_VOLUMES in workspace_perms else [],
         endpoints=_endpoints_from_datalab(datalab_cr),
         connections=connections,
         oauth2=oauth2,
@@ -1157,8 +1044,6 @@ def _combine_workspace(
         datalab.stores = []
     if UserPermission.VIEW_VCLUSTERS not in workspace_perms:
         datalab.vclusters = []
-    if UserPermission.VIEW_SESSIONS not in workspace_perms:
-        datalab.sessions = []
 
     workspace = Workspace(
         name=workspace_name,
@@ -1175,9 +1060,6 @@ def _combine_workspace(
 
     logger.info("Returning workspace '%s' for user '%s'", workspace_name, user_ctx["username"])
 
-    if config.AUTH_DEBUG:
-        logger.debug(f"workspace={workspace}")
-
     return workspace
 
 
@@ -1189,7 +1071,7 @@ def _combine_workspace(
     description=(
         "Workspace API administrators can create a workspace with the installed Storage and Datalab providers. "
         "Select a composition and an optional EnvironmentConfig override for each provider. "
-        "Datalab sessions are created based on the configured session mode."
+        "Datalab uses the versioneer.at/v1 provider contract."
     ),
     responses={
         201: {"description": "Workspace created."},
@@ -1252,14 +1134,10 @@ async def create_workspace(request: Request, data: WorkspaceCreate) -> dict[str,
     if datalab_api is not None:
         selection, composition = selections["datalab"]
         body = _provider_create_body(workspace_name, "datalab", selection, composition)
-        session_mode = str(config.SESSION_MODE).strip().lower()
-        sessions = _initial_sessions_for_mode(session_mode)[: _max_sessions()]
         datalab_spec = body["spec"]
         datalab_spec["users"] = [slugify(data.default_owner, max_length=32) or str(uuid.uuid4())]
         if _as_bool(config.USE_VCLUSTER):
             datalab_spec["vclusters"] = {"vc0": {}}
-        if sessions:
-            datalab_spec["sessions"] = sessions
 
         try:
             datalab_api.create(body, namespace=current_namespace(), query_params=[("fieldValidation", "Strict")])
@@ -1318,14 +1196,19 @@ def _payload_has_audience(payload: dict[str, Any], expected_audience: str) -> bo
     return False
 
 
-def _workspace_oauth_client(workspace_name: str, datalab: Any) -> OAuth2Connection:
+def _workspace_oauth_client(workspace_name: str, datalab: Any) -> OAuth2Client:
     if datalab is None:
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="Workspace not found")
-    clients = [
-        client
-        for client in _oauth2_from_datalab(datalab, workspace_name, resolve=())
-        if client.type == "client" and client.name == workspace_name
-    ]
+    clients = []
+    for entry in _datalab_status(datalab).get("oauth2") or []:
+        if not isinstance(entry, dict) or entry.get("type") != "client" or entry.get("name") != workspace_name:
+            continue
+        try:
+            clients.append(
+                OAuth2Client.model_validate({**entry, "issuer_url": entry.get("issuerUrl"), "secret_ref": entry.get("secretRef")})
+            )
+        except ValidationError as error:
+            raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "workspace_oauth_client_invalid"}) from error
     if not clients:
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail={"error": "workspace_oauth_client_not_found"})
     if len(clients) != 1:
@@ -1336,17 +1219,18 @@ def _workspace_oauth_client(workspace_name: str, datalab: Any) -> OAuth2Connecti
     return client
 
 
-def _workspace_oauth_client_credentials(client: OAuth2Connection) -> tuple[str, str]:
+def _workspace_oauth_client_credentials(client: OAuth2Client) -> tuple[str, str]:
     secret_name = client.secret_ref.name
     secret = fetch_secret(secret_name, client.secret_ref.namespace)
-    if not secret or not getattr(secret, "data", None):
+    data = secret.data if secret else None
+    if not data:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND,
             detail={"error": "oauth_client_secret_not_found", "secret": secret_name},
         )
 
     try:
-        client_secret = base64.b64decode(secret.data["clientSecret"], validate=True).decode("utf-8").strip()
+        client_secret = base64.b64decode(data["clientSecret"], validate=True).decode("utf-8").strip()
     except (KeyError, TypeError, ValueError, UnicodeDecodeError) as e:
         raise HTTPException(
             status_code=HTTPStatus.BAD_GATEWAY,
@@ -1362,10 +1246,8 @@ def _workspace_oauth_client_credentials(client: OAuth2Connection) -> tuple[str, 
 
 
 def _require_workspace_token_broker_role(request: Request, workspace_name: str) -> None:
-    user_ctx = request.state.user
-    can_issue_tokens = UserPermission.ISSUE_TOKENS in _workspace_permissions(request, workspace_name)
-    if not user_ctx.get("is_admin", False) and not can_issue_tokens:
-        raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Forbidden")
+    if "ws_admin" not in _workspace_roles(request, workspace_name):
+        raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Workspace ws_admin role required")
 
 
 def _discover_oauth_metadata(issuer: str) -> dict[str, Any]:
@@ -1409,13 +1291,13 @@ def _request_workspace_token(
             allow_redirects=False,
         )
     except requests.RequestException as e:
-        logger.warning("Workspace token request failed: %s", e)
+        logger.warning("Workspace token request failed.")
         raise HTTPException(
             status_code=HTTPStatus.BAD_GATEWAY,
             detail={"error": "token_endpoint_unreachable"},
         ) from e
 
-    if not response.ok:
+    if response.status_code != HTTPStatus.OK:
         logger.warning("Workspace token endpoint returned status %s.", response.status_code)
         raise HTTPException(
             status_code=HTTPStatus.BAD_GATEWAY,
@@ -1446,26 +1328,38 @@ def _workspace_exchange_scopes(datalab: Any, workspace_name: str, scope: str) ->
     for instance, settings in instances.items():
         for group in settings.get("groups") or []:
             name = group.get("name")
-            if name and name != "cluster-admin":
+            if name and name != "cluster-admin" and group.get("role") in {"view", "edit", "admin"}:
                 profile_scope = f"{workspace_name}:vclusters_{instance}_{name}"
-                allowed[profile_scope] = f"vcluster_{instance}_{name}"
+                allowed[profile_scope] = f"vclusters_{instance}_{name}"
                 declared[profile_scope] = group
-    requested = sorted(set(scope.split()))
-    if not requested or any(name not in allowed for name in requested):
+    export_scopes = {
+        f"{workspace_name}:s3_{name}": f"s3_{name}" for name in ((_to_spec_dict(datalab) or {}).get("s3") or {}).get("exports") or {}
+    }
+    allowed.update(export_scopes)
+    options = set(scope.split())
+    requested = sorted(options - {"ws_api"})
+    if not options or any(name not in allowed for name in requested):
         raise HTTPException(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-            detail={"error": "invalid_scope", "message": "Request only configured additional vcluster profile scopes"},
+            detail={"error": "invalid_scope", "message": "Request ws_api or configured vcluster and S3 export scopes"},
         )
     published = {
         f"{workspace_name}:vclusters_{entry.get('instance')}_{entry.get('group')}": entry
         for entry in _datalab_status(datalab).get("connections") or []
         if isinstance(entry, dict) and entry.get("type") == "vcluster"
     }
+    exports = {connection.scope: connection for connection in _s3_export_metadata(datalab, workspace_name)}
     for name in requested:
+        if name in export_scopes:
+            if name not in exports or not exports[name].ready:
+                raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE, detail={"error": "s3_export_not_ready", "scope": name})
+            continue
         entry = published.get(name, {})
         group = declared[name]
+        instance = entry.get("instance")
         if (
-            entry.get("ready") is not True
+            (instances.get(instance) or {}).get("hibernated")
+            or entry.get("ready") is not True
             or entry.get("targetNamespace") != group.get("namespace")
             or entry.get("role") != group.get("role")
         ):
@@ -1528,34 +1422,50 @@ def _token_has_only_workspace_roles(payload: Mapping[str, Any], workspace_name: 
             return False
     realm = payload.get("realm_access", {})
     authorization = payload.get("authorization", {})
-    return isinstance(realm, dict) and not realm.get("roles") and isinstance(authorization, dict) and not authorization.get("permissions")
-
-
-def _validate_exchanged_workspace_token(
-    token: WorkspaceToken, client: OAuth2Connection, keys: dict[str, Any], subject: str, scopes: Mapping[str, str]
-) -> None:
-    invalid_token = HTTPException(
-        status_code=HTTPStatus.BAD_GATEWAY,
-        detail={
-            "error": "token_validation_failed",
-            "message": "Exchanged access token does not match the requested identity and permissions",
-        },
+    return (
+        isinstance(realm, dict)
+        and not realm.get("roles")
+        and isinstance(authorization, dict)
+        and not authorization.get("permissions")
+        and not any(payload.get(key) for key in ("groups", "roles", "permissions", "client_roles"))
     )
+
+
+def _verified_workspace_claims(token: str, client: OAuth2Connection, keys: dict[str, Any]) -> dict[str, Any]:
     verifier = JsonWebToken(["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"])
+    now = int(datetime.now(UTC).timestamp())
     try:
         claims = verifier.decode(
-            token.access_token,
+            token,
             keys,
             claims_options={
                 "iss": {"essential": True, "value": client.issuer_url},
-                "sub": {"essential": True, "value": subject},
+                "sub": {"essential": True},
                 "aud": {"essential": True},
                 "exp": {"essential": True},
             },
         )
-        claims.validate()
-    except (JoseError, ValueError, TypeError, KeyError) as e:
-        raise invalid_token from e
+        # Allow a small issuer clock difference for iat; keep exp and nbf strict.
+        claims.validate(now=now, leeway=5)
+        claims.validate_exp(now, leeway=0)
+        claims.validate_nbf(now, leeway=0)
+    except (JoseError, ValueError, TypeError, KeyError) as error:
+        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "token_validation_failed"}) from error
+    if (
+        not isinstance(claims.get("sub"), str)
+        or not claims["sub"].strip()
+        or not isinstance(claims["exp"], int)
+        or isinstance(claims["exp"], bool)
+        or claims["exp"] <= now
+    ):
+        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "token_validation_failed"})
+    return dict(claims)
+
+
+def _validate_issued_workspace_token(
+    token: WorkspaceToken, client: OAuth2Connection, keys: dict[str, Any], subject: str | None, scopes: Mapping[str, str]
+) -> None:
+    claims = _verified_workspace_claims(token.access_token, client, keys)
     audiences = claims["aud"]
     if isinstance(audiences, str):
         audiences = [audiences]
@@ -1564,13 +1474,15 @@ def _validate_exchanged_workspace_token(
         not isinstance(audiences, list)
         or any(not isinstance(audience, str) for audience in audiences)
         or set(audiences) != {config.AUTH_AUDIENCE, client.name}
+        or claims.get("typ", "Bearer") != "Bearer"
+        or (subject is not None and claims["sub"] != subject)
         or not _token_has_only_workspace_roles(claims, client.name, {"ws_api", *scopes.values()})
         or any(
             not isinstance(value, str) or not set(scopes).issubset(value.split()) or not set(value.split()).issubset(allowed_scopes)
-            for value in (claims.get("scope"), token.scope)
+            for value in (claims.get("scope", ""), token.scope or "")
         )
     ):
-        raise invalid_token
+        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "token_validation_failed"})
 
 
 def _validate_brokered_workspace_token(token_response: Mapping[str, Any], workspace_name: str) -> WorkspaceToken:
@@ -1605,12 +1517,15 @@ def _validate_brokered_workspace_token(token_response: Mapping[str, Any], worksp
             detail={"error": "token_validation_failed", "message": "access token response is not a bearer token"},
         )
 
-    token = WorkspaceToken(
-        access_token=access_token,
-        token_type=token_type,
-        expires_in=token_response.get("expires_in"),
-        scope=token_response.get("scope"),
-    )
+    try:
+        token = WorkspaceToken(
+            access_token=access_token,
+            token_type=token_type,
+            expires_in=token_response.get("expires_in"),
+            scope=token_response.get("scope"),
+        )
+    except ValidationError as error:
+        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "token_validation_failed"}) from error
 
     return token
 
@@ -1622,8 +1537,9 @@ def _validate_brokered_workspace_token(token_response: Mapping[str, Any], worksp
     tags=["Workspaces"],
     summary="Broker a workspace OAuth access token",
     description=(
-        "Admin-only token endpoint. Omit scope for a workspace service-account token. "
-        "Supply configured profile scopes to exchange the caller's token for restricted workspace and vcluster access."
+        "Requires the target workspace ws_admin role. Global API admin does not grant token issuance. "
+        "Omit scope for a workspace service-account token. Use scope=ws_api to exchange the caller token without a vcluster profile. "
+        "Supply configured profile scopes to exchange the caller's token for restricted workspace, vcluster, and S3 export access."
     ),
     responses={
         200: {"description": "Workspace access token returned."},
@@ -1638,33 +1554,37 @@ async def get_workspace_token(
     request: Request,
     workspace_name: str = workspace_path_type,
     scope: Annotated[
-        str | None, Query(max_length=2048, description="Space-separated workspace-qualified additional vcluster profile scopes.")
+        str | None,
+        Query(
+            max_length=2048,
+            description=(
+                "ws_api for user exchange without profiles, or space-separated "
+                "<workspace>:vclusters_<instance>_<profile> and <workspace>:s3_<export> scopes."
+            ),
+        ),
     ] = None,
 ) -> Response:
     _require_workspace_token_broker_role(request, workspace_name)
     datalab = _get_cr(API_DATALAB, KIND_DATALAB, workspace_name, required=True)
     client = _workspace_oauth_client(workspace_name, datalab)
     scopes = _workspace_exchange_scopes(datalab, workspace_name, scope) if scope is not None else {}
-    subject = _workspace_exchange_subject(request, client, {"ws_api", *scopes.values()}) if scopes else None
+    subject = _workspace_exchange_subject(request, client, {"ws_api", *scopes.values()}) if scope is not None else None
     metadata = _discover_oauth_metadata(client.issuer_url)
-    keys = _workspace_signing_keys(metadata) if scopes else {}
+    keys = _workspace_signing_keys(metadata)
     client_id, client_secret = _workspace_oauth_client_credentials(client)
     data: dict[str, str | list[str]] = {"grant_type": "client_credentials", "audience": config.AUTH_AUDIENCE}
-    if scopes:
+    if scope is not None:
         data = {
             "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
             "subject_token": request.state.access_token,
             "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
             "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
-            "scope": " ".join(scopes),
+            "scope": " ".join(scopes) if scopes else "basic profile email",
             "audience": sorted({config.AUTH_AUDIENCE, workspace_name}),
         }
     token_response = _request_workspace_token(metadata["token_endpoint"], client_id, client_secret, data)
     token = _validate_brokered_workspace_token(token_response, workspace_name)
-    if subject is not None:
-        _validate_exchanged_workspace_token(token, client, keys, subject, scopes)
-    elif not _token_has_only_workspace_roles(_decode_jwt_payload(token.access_token) or {}, workspace_name, {"ws_api"}):
-        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "token_validation_failed"})
+    _validate_issued_workspace_token(token, client, keys, subject, scopes)
     return JSONResponse(
         token.model_dump(mode="json"),
         status_code=HTTPStatus.OK,
@@ -1689,7 +1609,6 @@ async def get_workspace_token(
 )
 async def list_workspaces(request: Request) -> Response:
     workspace_names: set[str] = set()
-    datalabs_by_name: dict[str, Any] = {}
     for api_version, kind in ((API_STORAGE, KIND_STORAGE), (API_DATALAB, KIND_DATALAB)):
         api = _res_optional(api_version, kind)
         if api is None:
@@ -1702,23 +1621,11 @@ async def list_workspaces(request: Request) -> Response:
             name = _resource_name(item)
             if name and _workspace_permissions(request, name):
                 workspace_names.add(name)
-                if kind == KIND_DATALAB:
-                    datalabs_by_name[name] = item
 
     workspaces = [
         WorkspaceListItem(
             name=name,
             url=make_external_url(request, f"/workspaces/{name}"),
-            sessions=[
-                WorkspaceListSession(
-                    name=session.name,
-                    url=session.url,
-                )
-                for session in _sessions_from_datalab(datalabs_by_name[name])
-                if UserPermission.VIEW_SESSIONS in _workspace_permissions(request, name) and session.ready and session.url
-            ]
-            if name in datalabs_by_name
-            else [],
         )
         for name in sorted(workspace_names)
     ]
@@ -1764,9 +1671,13 @@ async def list_workspaces(request: Request) -> Response:
     description=(
         "Returns workspace storage, memberships, "
         "status, and connection metadata. Repeat `resolve_connections=type:name` to select credentials. "
-        "The default is `s3:primary`. `*` and `*:*` select all connections. Unmatched values resolve nothing. "
-        "Repeat `resolve_oauth2=type:name` to select OAuth2 credentials, for example `client:ws-alice` or `client:*`. "
-        "OAuth2 resolution is disabled by default and requires ws_access or ws_admin permissions. "
+        "The default is `s3:primary`, plus `s3-export:*` for API-only callers. `*` and `*:*` select all connections. "
+        "Unmatched values resolve nothing. "
+        "OAuth2 client secrets remain server-side for all callers. "
+        "ws_access and ws_admin retain backend S3, PostgreSQL, and Valkey credentials. "
+        "ws_api permits service credentials; without ws_access or ws_admin, S3 requires a ready export and its s3_<export> role. "
+        "Export credentials use the caller token with explicit region and expiration, without fallback to backend S3 keys. "
+        "Virtual cluster credentials require the caller profile role; cluster administration also requires ws_admin. "
         "Connection selectors never resolve OAuth2 entries. Only ready entries are resolved. "
         "If `Accept: text/html` and UI mode is enabled, "
         "returns an HTML page embedding the workspace data."
@@ -1785,24 +1696,22 @@ async def get_workspace(
     ] = "status",
     resolve_connections: Annotated[
         list[str] | None,
-        Query(description="Repeat type:name selectors. Default: s3:primary. * and *:* select all. Unmatched values resolve nothing."),
-    ] = None,
-    resolve_oauth2: Annotated[
-        list[str] | None,
-        Query(description="Repeat type:name selectors, such as client:ws-alice or client:*. * and *:* select all. Disabled by default."),
+        Query(
+            description="Repeat type:name selectors, including s3-export:<export>. Default: s3:primary, plus exports for API-only callers."
+        ),
     ] = None,
 ) -> Response:
     if not _workspace_permissions(request, workspace_name):
         raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Forbidden")
 
-    selectors = resolve_connections if resolve_connections is not None else ["s3:primary"]
+    selectors = (
+        resolve_connections
+        if resolve_connections is not None
+        else ["s3:primary", *(["s3-export:*"] if _proxy_only(request, workspace_name) else [])]
+    )
     if selectors:
         _require_workspace_permission(request, workspace_name, UserPermission.VIEW_CONNECTION_CREDENTIALS)
-    if resolve_oauth2:
-        _require_workspace_permission(request, workspace_name, UserPermission.VIEW_OAUTH2_CREDENTIALS)
-    ws = _combine_workspace(
-        request, workspace_name, resolve_connections=selectors, resolve_oauth2=resolve_oauth2 or (), management=view == "management"
-    )
+    ws = _combine_workspace(request, workspace_name, resolve_connections=selectors, management=view == "management")
 
     accept_header = request.headers.get("accept", "").lower()
     if "text/html" in accept_header and templates is not None and (config.UI_MODE == "ui" or request.query_params.get("devmode") == "true"):
@@ -1813,10 +1722,6 @@ async def get_workspace(
             for endpoint in ws.datalab.endpoints
             if endpoint.ready and endpoint.url
         ]
-        for session in ws.datalab.sessions:
-            if not session.ready or not session.url:
-                continue
-            endpoints.append({"id": f"Datalab ({session.name})", "url": session.url})
 
         endpoints_data = _to_b64_json(endpoints)
 
@@ -2104,64 +2009,21 @@ async def update_workspace(request: Request, workspace_name: str, update: Worksp
             datalab_patch_spec["users"] = users
             datalab_patch_spec["userOverrides"] = user_overrides
 
-        database_stores = [store for store in add_stores if store.type == StoreType.DATABASE]
-        if database_stores:
-            databases_spec = datalab_spec.get("databases")
-            if not isinstance(databases_spec, dict):
-                databases_spec = {}
-
-            host_keys = [k for k in databases_spec if isinstance(k, str) and k.strip()]
-            host = host_keys[0] if host_keys else "pg0"
-
-            host_obj = databases_spec.get(host)
-            if not isinstance(host_obj, dict):
-                host_obj = {}
-
-            names = host_obj.get("names")
-            if not isinstance(names, list):
-                names = []
-
-            existing_database_names = {n.strip() for n in names if isinstance(n, str) and n.strip()}
-
-            for store in database_stores:
-                dn = (getattr(store, "name", None) or "").strip()
-                if not dn or dn in existing_database_names:
-                    continue
-                names.append(dn)
-                existing_database_names.add(dn)
-
-            host_obj["names"] = names
-
-            if "storage" not in host_obj:
-                host_obj["storage"] = next((s.storage for s in database_stores if s.storage), None) or "1Gi"
-
-            if "backupStorage" not in host_obj:
-                host_obj["backupStorage"] = next((s.backup_storage for s in database_stores if s.backup_storage), None) or "10Gi"
-
-            databases_spec[host] = host_obj
-            datalab_patch_spec["databases"] = databases_spec
-
-        for store_type in (StoreType.CACHE, StoreType.DOCUMENT):
-            typed_stores = [store for store in add_stores if store.type == store_type]
-            if not typed_stores:
-                continue
-
-            field = _store_field_for_type(store_type)
-            stores_spec = datalab_spec.get(field)
-            if not isinstance(stores_spec, dict):
-                stores_spec = {}
-
-            for store in typed_stores:
-                name = (store.name or "").strip()
-                if not name:
-                    continue
-                item = stores_spec.get(name)
-                if not isinstance(item, dict):
-                    item = {}
-                item.setdefault("storage", store.storage or _default_storage_for_type(store_type))
-                stores_spec[name] = item
-
-            datalab_patch_spec[field] = stores_spec
+        if add_stores:
+            stores = dict(datalab_spec.get("stores") or {})
+            for store in add_stores:
+                provider_type = STORE_PROVIDER_TYPES[store.type]
+                existing = stores.get(store.name) or {}
+                if existing and existing.get("type") != provider_type:
+                    raise HTTPException(status_code=HTTPStatus.CONFLICT, detail="Store type cannot change")
+                stores[store.name] = {
+                    **existing,
+                    "type": provider_type,
+                    "names": store.names,
+                    "storage": store.storage or "1Gi",
+                    "backups": store.backups,
+                }
+            datalab_patch_spec["stores"] = stores
 
         if datalab_patch_spec:
             try:
@@ -2223,18 +2085,17 @@ def _resource_ready(resource: Any) -> bool:
 
 
 def _published_stores(connections: Sequence[Connection]) -> list[Store]:
-    types = {"postgres": StoreType.DATABASE, "mongo": StoreType.DOCUMENT, "redis": StoreType.CACHE}
     return [
         Store(
             name=connection.name,
             instance=connection.name,
-            type=types[connection.type],
+            type=STORE_TYPES[connection.type],
+            names=connection.names or ["default"],
             storage=None,
-            backup_storage=None,
             creation_timestamp=None,
         )
         for connection in connections
-        if connection.type in types
+        if connection.type in STORE_TYPES
     ]
 
 
@@ -2264,6 +2125,7 @@ def _vclusters_from_datalab(datalab: Any, *, management: bool = False) -> list[V
         VCluster(
             name=name,
             groups=[VClusterGroup.model_validate(group) for group in settings.get("groups") or [] if group.get("name") != "cluster-admin"],
+            volume_bindings=[VolumeBinding.model_validate(binding) for binding in settings.get("volumeBindings") or []],
         )
         for name, settings in sorted(instances.items())
     ]
@@ -2330,287 +2192,153 @@ async def create_vcluster_group(
     return group
 
 
-POLL_INTERVAL_SECONDS = 10
+def _volume_inventory(datalab: Any) -> VolumeInventory:
+    return VolumeInventory(datalab, current_namespace(), lambda: _res_required(OBJECT_API, "Object"))
 
 
-def _get_datalab_for_sessions(workspace_name: str) -> tuple[Any, Any, dict[str, Any], list[Any]]:
-    datalab_api = _res_optional(API_DATALAB, KIND_DATALAB)
-    if datalab_api is None:
-        raise HTTPException(
-            status_code=HTTPStatus.SERVICE_UNAVAILABLE,
-            detail={
-                "error": "provider_datalab_not_installed",
-                "message": "Datalab CRD not present; cannot manage sessions.",
-            },
-        )
+def _volumes_from_datalab(datalab: Any, *, management: bool) -> list[Volume]:
+    if datalab is None:
+        return []
+    return _volume_inventory(datalab).volumes(management=management)
 
+
+def _volume_resource(workspace_name: str) -> tuple[Any, Any]:
+    api = _res_required(API_DATALAB, KIND_DATALAB)
     try:
-        datalab = datalab_api.get(name=workspace_name, namespace=current_namespace())
-    except ApiException as e:
-        if e.status == HTTPStatus.NOT_FOUND:
-            raise HTTPException(status_code=HTTPStatus.NOT_FOUND) from e
-        raise
-
-    spec = _to_spec_dict(datalab) or {}
-    return datalab_api, datalab, spec, _session_declarations(spec)
-
-
-def _session_create_patch(spec: dict[str, Any], session: SessionCreate) -> list[dict[str, Any]]:
-    item = _session_item(session.name, session.state)
-    if isinstance(spec.get("sessions"), list):
-        return [{"op": "add", "path": "/spec/sessions/-", "value": item}]
-
-    return [
-        {
-            "op": "replace" if "sessions" in spec else "add",
-            "path": "/spec/sessions",
-            "value": [item],
-        }
-    ]
+        resource = api.get(name=workspace_name, namespace=current_namespace())
+    except ApiException as error:
+        if error.status == 404:
+            raise HTTPException(status_code=404, detail="Workspace not found") from error
+        raise HTTPException(status_code=502, detail="Could not read workspace volumes") from error
+    if field(field(resource, "metadata"), "deletionTimestamp"):
+        raise HTTPException(status_code=409, detail="Workspace is being deleted")
+    return api, resource
 
 
-def _patch_datalab_sessions(datalab_api: Any, workspace_name: str, patch_body: list[dict[str, Any]]) -> None:
+def _patch_volume_resource(api: Any, datalab: Any, workspace: str, changes: list[dict[str, Any]]) -> None:
+    version = field(field(datalab, "metadata"), "resourceVersion")
+    if not isinstance(version, str) or not version:
+        raise HTTPException(status_code=503, detail="Datalab resource version is missing")
     try:
-        datalab_api.patch(
-            name=workspace_name,
+        api.patch(
+            name=workspace,
             namespace=current_namespace(),
-            body=patch_body,
+            body=[{"op": "test", "path": "/metadata/resourceVersion", "value": version}, *changes],
             content_type="application/json-patch+json",
         )
-    except ApiException as e:
-        msg = f"Patching sessions for workspace '{workspace_name}' failed"
-        logger.warning("%s: %s", msg, e)
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_GATEWAY,
-            detail={"error": msg, "exception": str(e)},
-        ) from e
+    except ApiException as error:
+        if error.status in (409, 422):
+            raise HTTPException(status_code=409, detail="Workspace changed; reload and try again") from error
+        raise HTTPException(status_code=502, detail="Could not update workspace volumes") from error
 
 
-@app.get(
-    "/workspaces/{workspace_name}/sessions",
-    status_code=HTTPStatus.OK,
-    response_model=list[Session],
-    response_model_exclude_none=True,
-    tags=["Sessions"],
-    summary="List sessions for a workspace",
-    responses={
-        200: {"description": "Workspace sessions returned."},
-        403: {"description": "Forbidden."},
-        404: {"description": "Workspace not found."},
-        503: {"description": "Datalab CRD unavailable."},
-    },
-)
-async def list_workspace_sessions(request: Request, workspace_name: str = workspace_path_type) -> list[Session]:
-    _require_workspace_permission(request, workspace_name, UserPermission.VIEW_SESSIONS)
-    _, datalab, _, _ = _get_datalab_for_sessions(workspace_name)
-    return _sessions_from_datalab(datalab)
+def _removal_annotation(datalab: Any, records: dict[str, VolumeRemoval]) -> dict[str, Any]:
+    annotations = dict(field(field(datalab, "metadata"), "annotations", {}) or {})
+    if records:
+        annotations[REMOVALS_ANNOTATION] = json.dumps({name: entry.model_dump() for name, entry in records.items()}, sort_keys=True)
+    else:
+        annotations.pop(REMOVALS_ANNOTATION, None)
+    return {"op": "add", "path": "/metadata/annotations", "value": annotations}
 
 
 @app.post(
-    "/workspaces/{workspace_name}/sessions",
-    status_code=HTTPStatus.CREATED,
-    response_model=Session,
-    response_model_exclude_none=True,
-    tags=["Sessions"],
-    summary="Add a session to a workspace",
-    responses={
-        201: {"description": "Session declared."},
-        403: {"description": "Forbidden."},
-        404: {"description": "Workspace not found."},
-        409: {"description": "Session already exists."},
-        503: {"description": "Datalab CRD unavailable."},
-    },
+    "/workspaces/{workspace_name}/volumes", status_code=201, response_model=Volume, response_model_exclude_none=True, tags=["Volumes"]
 )
-async def create_workspace_session(
+async def create_volume(request: Request, data: VolumeCreate, workspace_name: str = workspace_path_type) -> Volume:
+    _require_workspace_permission(request, workspace_name, UserPermission.MANAGE_VOLUMES)
+    api, datalab = _volume_resource(workspace_name)
+    declarations = (_to_spec_dict(datalab) or {}).get("volumes") or {}
+    if data.name in declarations:
+        raise HTTPException(status_code=409, detail="Volume already exists")
+    if len(declarations) >= 50:
+        raise HTTPException(status_code=422, detail="A Datalab permits at most 50 volumes")
+    _patch_volume_resource(
+        api,
+        datalab,
+        workspace_name,
+        [
+            {
+                "op": "add",
+                "path": "/spec/volumes",
+                "value": {**declarations, data.name: data.model_dump(exclude={"name"})},
+            }
+        ],
+    )
+    return Volume(
+        name=data.name, storage=data.storage, backups=data.backups, binding_message="Waiting for the provider to publish the host PVC"
+    )
+
+
+@app.post(
+    "/workspaces/{workspace_name}/vclusters/{instance}/volume-bindings",
+    status_code=201,
+    response_model=VolumeBinding,
+    tags=["Volumes"],
+)
+async def create_volume_binding(
     request: Request,
-    data: SessionCreate,
+    data: VolumeBinding,
     workspace_name: str = workspace_path_type,
-) -> Session:
-    _require_workspace_permission(request, workspace_name, UserPermission.MANAGE_SESSIONS)
-    datalab_api, _, spec, spec_sessions = _get_datalab_for_sessions(workspace_name)
+    instance: str = Path(pattern=r"^[a-z]([a-z0-9-]*[a-z0-9])?$", max_length=63),
+) -> VolumeBinding:
+    _require_workspace_permission(request, workspace_name, UserPermission.MANAGE_VCLUSTERS)
+    api, datalab = _volume_resource(workspace_name)
+    inventory = _volume_inventory(datalab)
+    settings = (inventory.spec.get("vclusters") or {}).get(instance)
+    if settings is None:
+        raise HTTPException(status_code=404, detail="Virtual cluster not found")
+    if data.name not in (inventory.spec.get("volumes") or {}):
+        raise HTTPException(status_code=404, detail="Volume not found")
+    bindings = settings.get("volumeBindings") or []
+    if any(binding.get("target") == data.target.model_dump() for binding in bindings):
+        raise HTTPException(status_code=409, detail="Target PVC already has a binding")
+    inventory.require_available(data.name)
+    cleared = {data.name}
+    for name, removal in inventory.removing.items():
+        if name != data.name and removal.instance == instance and removal.target == data.target:
+            inventory.require_available(name)
+            cleared.add(name)
+    changes = [{"op": "add", "path": f"/spec/vclusters/{instance}/volumeBindings", "value": [*bindings, data.model_dump()]}]
+    if cleared.intersection(inventory.removing):
+        changes.append(_removal_annotation(datalab, {name: entry for name, entry in inventory.removing.items() if name not in cleared}))
+    _patch_volume_resource(api, datalab, workspace_name, changes)
+    return data
 
-    if _find_session(spec_sessions, data.name) is not None:
-        raise HTTPException(
-            status_code=HTTPStatus.CONFLICT,
-            detail={"error": "session_exists", "session": data.name},
-        )
 
-    max_sessions = _max_sessions()
-    if len(spec_sessions) >= max_sessions:
-        raise HTTPException(
-            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-            detail={
-                "error": "session_limit_exceeded",
-                "max_sessions": max_sessions,
+@app.delete("/workspaces/{workspace_name}/vclusters/{instance}/volume-bindings/{name}", status_code=202, tags=["Volumes"])
+async def remove_volume_binding(
+    request: Request,
+    workspace_name: str = workspace_path_type,
+    instance: str = Path(pattern=r"^[a-z]([a-z0-9-]*[a-z0-9])?$", max_length=63),
+    name: str = Path(pattern=r"^[a-z]([a-z0-9-]*[a-z0-9])?$", max_length=40),
+) -> dict[str, str]:
+    _require_workspace_permission(request, workspace_name, UserPermission.MANAGE_VCLUSTERS)
+    api, datalab = _volume_resource(workspace_name)
+    settings = ((_to_spec_dict(datalab) or {}).get("vclusters") or {}).get(instance)
+    if settings is None:
+        raise HTTPException(status_code=404, detail="Virtual cluster not found")
+    bindings = settings.get("volumeBindings") or []
+    binding = next((entry for entry in bindings if entry.get("name") == name), None)
+    if binding is None:
+        raise HTTPException(status_code=404, detail="Volume binding not found")
+    records = removals(datalab)
+    if name in records:
+        raise HTTPException(status_code=409, detail="Volume already has a pending binding removal")
+    generation = field(field(datalab, "metadata"), "generation")
+    if not isinstance(generation, int):
+        raise HTTPException(status_code=503, detail="Datalab generation is missing")
+    records[name] = VolumeRemoval(instance=instance, target=binding["target"], generation=generation + 1)
+    _patch_volume_resource(
+        api,
+        datalab,
+        workspace_name,
+        [
+            {
+                "op": "add",
+                "path": f"/spec/vclusters/{instance}/volumeBindings",
+                "value": [entry for entry in bindings if entry.get("name") != name],
             },
-        )
-
-    _patch_datalab_sessions(datalab_api, workspace_name, _session_create_patch(spec, data))
-    return Session(name=data.name, state=data.state, url=None, ready=False)
-
-
-@app.patch(
-    "/workspaces/{workspace_name}/sessions/{session_id}",
-    status_code=HTTPStatus.ACCEPTED,
-    response_model=Session,
-    response_model_exclude_none=True,
-    tags=["Sessions"],
-    summary="Change a session state",
-    responses={
-        202: {"description": "Session state update accepted."},
-        403: {"description": "Forbidden."},
-        404: {"description": "Workspace/session not found."},
-        503: {"description": "Datalab CRD unavailable."},
-    },
-)
-async def update_workspace_session_state(
-    request: Request,
-    data: SessionStateUpdate,
-    workspace_name: str = workspace_path_type,
-    session_id: str = Path(..., pattern=SESSION_NAME_PATTERN, description="Session identifier"),
-) -> Session:
-    _require_workspace_permission(request, workspace_name, UserPermission.MANAGE_SESSIONS)
-    datalab_api, datalab, _, spec_sessions = _get_datalab_for_sessions(workspace_name)
-    patch_body = _session_state_patch(spec_sessions, session_id, data.state)
-    if not patch_body:
-        raise HTTPException(
-            status_code=HTTPStatus.NOT_FOUND,
-            detail={"error": "session_not_found", "session": session_id},
-        )
-
-    _patch_datalab_sessions(datalab_api, workspace_name, patch_body)
-    payload = _session_status_payload(datalab, session_id)
-    url = _http_url(payload.get("url")) if data.state == SessionState.STARTED else None
-    return Session(
-        name=session_id,
-        state=data.state,
-        url=url,
-        ready=bool(url and _session_runtime_ready(payload)),
+            _removal_annotation(datalab, records),
+        ],
     )
-
-
-@app.delete(
-    "/workspaces/{workspace_name}/sessions/{session_id}",
-    status_code=HTTPStatus.NO_CONTENT,
-    tags=["Sessions"],
-    summary="Remove a session from a workspace",
-    responses={
-        204: {"description": "Session removed."},
-        403: {"description": "Forbidden."},
-        404: {"description": "Workspace/session not found."},
-        503: {"description": "Datalab CRD unavailable."},
-    },
-)
-async def delete_workspace_session(
-    request: Request,
-    workspace_name: str = workspace_path_type,
-    session_id: str = Path(..., pattern=SESSION_NAME_PATTERN, description="Session identifier"),
-) -> Response:
-    _require_workspace_permission(request, workspace_name, UserPermission.MANAGE_SESSIONS)
-    datalab_api, _, _, spec_sessions = _get_datalab_for_sessions(workspace_name)
-    index = _session_index(spec_sessions, session_id)
-    if index is None:
-        raise HTTPException(
-            status_code=HTTPStatus.NOT_FOUND,
-            detail={"error": "session_not_found", "session": session_id},
-        )
-
-    _patch_datalab_sessions(datalab_api, workspace_name, [{"op": "remove", "path": f"/spec/sessions/{index}"}])
-    return Response(status_code=HTTPStatus.NO_CONTENT)
-
-
-@app.get(
-    "/workspaces/{workspace_name}/sessions/{session_id}",
-    status_code=HTTPStatus.OK,
-    tags=["Sessions"],
-    summary="Enable a session and read its published URL",
-    description="On-demand session enablement. Readiness and destination come from Datalab status. Pending sessions return 202.",
-    responses={
-        200: {"description": "Ready: JSON with the published URL."},
-        307: {"description": "Browser redirect to the published URL."},
-        202: {"description": 'Starting: JSON {"status":"starting"} with Retry-After: 10.'},
-        404: {"description": "Workspace/session not found or enabling unavailable."},
-        502: {"description": "Backend failure while enabling session."},
-    },
-)
-async def get_workspace_session(
-    request: Request,
-    workspace_name: str = workspace_path_type,
-    session_id: str = Path(..., pattern=SESSION_NAME_PATTERN, description="Session identifier"),
-) -> Response:
-    _require_workspace_permission(request, workspace_name, UserPermission.VIEW_SESSIONS)
-
-    datalab_api = _res_optional(API_DATALAB, KIND_DATALAB)
-    if datalab_api is None:
-        msg = f"Session enabling unavailable: CRD {CRD_DATALAB} not found"
-        logger.warning(msg)
-        raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail={"error": msg})
-
-    dl = _get_cr(API_DATALAB, KIND_DATALAB, workspace_name, required=False)
-    if dl is None:
-        msg = f"Session enabling failed: workspace '{workspace_name}' not found"
-        logger.warning(msg)
-        raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail={"error": msg})
-
-    spec = _to_spec_dict(dl) or {}
-    spec_sessions = _session_declarations(spec)
-    spec_session = _find_session(spec_sessions, str(session_id))
-    session = next((session for session in _sessions_from_datalab(dl) if session.name == session_id), None)
-
-    if session is None and (spec_session is None or _session_state(spec_session) is None):
-        msg = f"Session enabling unavailable: session '{session_id}' is not declared or published"
-        logger.info(msg)
-        raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail={"error": msg})
-    if spec_session is not None and _session_state(spec_session) != SESSION_STATE_STARTED:
-        patch_body = _session_state_patch(spec_sessions, str(session_id), SessionState.STARTED)
-        logger.info(
-            "Starting stopped session '%s' for workspace '%s'.",
-            session_id,
-            workspace_name,
-        )
-        try:
-            datalab_api.patch(
-                name=workspace_name,
-                namespace=current_namespace(),
-                body=patch_body,
-                content_type="application/json-patch+json",
-            )
-        except ApiException as e:
-            msg = f"Starting session '{session_id}' for workspace '{workspace_name}' failed"
-            logger.warning("%s: %s", msg, e)
-            raise HTTPException(
-                status_code=HTTPStatus.BAD_GATEWAY,
-                detail={"error": msg, "exception": str(e)},
-            ) from e
-
-    url = session.url if session is not None else None
-    ready = session is not None and session.ready and (spec_session is None or _session_state(spec_session) == SESSION_STATE_STARTED)
-
-    accept_header = request.headers.get("accept", "").lower()
-    if "text/html" in accept_header:
-        if ready and url:
-            return RedirectResponse(url, headers={"Cache-Control": "no-store"})
-        return HTMLResponse(
-            "<!doctype html><meta charset='utf-8'><title>Session unavailable</title>"
-            "<p>The session is not ready. Return to Sessions and refresh to check its published URL.</p>",
-            status_code=HTTPStatus.ACCEPTED,
-            headers={"Cache-Control": "no-store", "Retry-After": str(POLL_INTERVAL_SECONDS)},
-        )
-
-    if ready:
-        return JSONResponse(
-            {"url": url},
-            status_code=HTTPStatus.OK,
-            headers={"Cache-Control": "no-store"},
-        )
-    payload = {"status": "starting"}
-    if url:
-        payload["url"] = str(url)
-    return JSONResponse(
-        payload,
-        status_code=HTTPStatus.ACCEPTED,
-        headers={
-            "Retry-After": str(POLL_INTERVAL_SECONDS),
-            "Cache-Control": "no-store",
-        },
-    )
+    return {"name": name, "state": "removing"}

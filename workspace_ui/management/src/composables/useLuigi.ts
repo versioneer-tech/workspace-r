@@ -1,6 +1,6 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import * as LuigiClient from '@luigi-project/client'
-import type { Workspace, WorkspaceOverview } from 'src/models/models'
+import type { Workspace, WorkspaceOverview } from '@/models/models'
 
 type InitContext = { workspace: Workspace | undefined; workspaceOverview: WorkspaceOverview | undefined }
 

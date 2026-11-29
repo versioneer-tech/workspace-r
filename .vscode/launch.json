@@ -38,7 +38,7 @@
             "console": "integratedTerminal",
             "justMyCode": true,
             "env": {
-                "KUBECONFIG": "${env:HOME}/.kube/config-k",
+                "KUBECONFIG": "/run/user/1000/gcloud-k/kubeconfig",
                 "PREFIX_FOR_NAME": "s",
                 "UI_MODE": "ui",
                 "SESSION_MODE": "auto",

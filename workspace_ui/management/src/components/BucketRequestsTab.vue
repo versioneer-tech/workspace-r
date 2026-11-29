@@ -57,11 +57,11 @@ import { computed } from 'vue'
 import type {QTableColumn} from 'quasar';
 import { useQuasar} from 'quasar'
 import {QTable} from 'quasar'
-import type { Bucket } from 'src/models/models'
-import {formatDate} from 'src/services/common'
-import {sortByRequestThenGrantDesc} from 'src/services/sorting'
-import {saveBucketAccessRequests} from 'src/services/api'
-import {useUserStore} from 'stores/userStore'
+import type { Bucket } from '@/models/models'
+import {formatDate} from '@/services/common'
+import {sortByRequestThenGrantDesc} from '@/services/sorting'
+import {saveBucketAccessRequests} from '@/services/api'
+import {useUserStore} from '@/stores/userStore'
 
 const props = defineProps<{
   workspaceName: string

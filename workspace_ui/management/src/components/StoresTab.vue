@@ -89,24 +89,22 @@
           placeholder="1Gi"
         />
         <span v-else>
-          {{ props.row.storage || defaultStorageForType(props.row.type) }}
+          {{ props.row.storage || defaultStorage() }}
         </span>
       </q-td>
     </template>
 
-    <template v-slot:body-cell-backup_storage="props">
+    <template v-slot:body-cell-names="props">
       <q-td :props="props">
-        <q-input
-          v-if="props.row.isNew && props.row.type === 'database'"
-          v-model="props.row.backup_storage"
-          outlined
-          dense
-          hide-bottom-space
-          placeholder="10Gi"
-        />
-        <span v-else-if="props.row.type === 'database'">
-          {{ props.row.backup_storage || '10Gi' }}
-        </span>
+        <q-input v-if="props.row.isNew" :model-value="(props.row.names ?? ['default']).join(', ')"
+          @update:model-value="value => props.row.names = String(value).split(',').map(name => name.trim()).filter(Boolean)"
+          outlined dense hide-bottom-space placeholder="default" />
+        <span v-else>{{ (props.row.names ?? ['default']).join(', ') }}</span>
+      </q-td>
+    </template>
+    <template v-slot:body-cell-backups="props">
+      <q-td :props="props">
+        <q-checkbox v-model="props.row.backups" :disable="!props.row.isNew" />
       </q-td>
     </template>
 
@@ -126,15 +124,15 @@
 </template>
 
 <script setup lang="ts">
-import { apiErrorMessage } from 'src/services/apiErrors'
-import { resourceNameError } from 'src/services/resourceNames'
+import { apiErrorMessage } from '@/services/apiErrors'
+import { resourceNameError } from '@/services/resourceNames'
 import {computed, reactive, ref, watch} from 'vue'
 import type {QTable, QTableColumn} from 'quasar'
 import {useQuasar} from 'quasar'
-import type {Store, StoreType} from 'src/models/models'
-import {scrollToAndFocusLastRow} from 'src/services/common'
-import {saveStores} from 'src/services/api'
-import {useUserStore} from 'stores/userStore'
+import type {Store, StoreType} from '@/models/models'
+import {scrollToAndFocusLastRow} from '@/services/common'
+import {saveStores} from '@/services/api'
+import {useUserStore} from '@/stores/userStore'
 
 const props = defineProps<{
   workspaceName: string,
@@ -160,8 +158,7 @@ watch(
 
 const storeTypeOptions: { label: string, value: StoreType }[] = [
   { label: 'Database (Postgres)', value: 'database' },
-  { label: 'Cache (Redis)', value: 'cache' },
-  { label: 'Document store (MongoDB)', value: 'document' },
+  { label: 'Cache (Valkey)', value: 'cache' },
 ]
 
 const availableStoreTypeOptions = computed(() =>
@@ -172,14 +169,14 @@ function storeTypeLabel(type: StoreType) {
   return storeTypeOptions.find(option => option.value === type)?.label ?? type
 }
 
-function defaultStorageForType(type: StoreType) {
-  return type === 'document' ? '10Gi' : '1Gi'
+function defaultStorage() {
+  return '1Gi'
 }
 
 function normalizeStores(list: Store[]): string[] {
   // Sort fields so row order does not mark the form as changed.
   return list
-    .map(m => `${m.type}:${m.name}:${m.storage ?? ''}:${m.backup_storage ?? ''}`)
+    .map(m => `${m.type}:${m.name}:${m.storage ?? ''}:${(m.names ?? ['default']).join(',')}:${m.backups ?? false}`)
     .sort()
 }
 
@@ -217,9 +214,15 @@ const columns: QTableColumn<Store>[] = [
     align: 'left'
   },
   {
-    name: 'backup_storage',
-    label: 'Backup',
-    field: 'backup_storage',
+    name: 'names',
+    label: 'Database names / key prefixes',
+    field: 'names',
+    align: 'left'
+  },
+  {
+    name: 'backups',
+    label: 'Backups',
+    field: 'backups',
     align: 'left'
   },
   {
@@ -249,8 +252,9 @@ function addStoreRow() {
     id: crypto.randomUUID(),
     name: '',
     type: defaultType,
-    storage: defaultStorageForType(defaultType),
-    backup_storage: defaultType === 'database' ? '10Gi' : undefined,
+    storage: defaultStorage(),
+    names: ['default'],
+    backups: false,
     isNew: true
   } as Store & { id: string }
 
@@ -312,9 +316,9 @@ function validateStoreNamesUnique(
       return false
     }
 
-    const duplicate = rows.some(r => r.id !== row.id && r.type === row.type && normalizeName(r.name) === key)
+    const duplicate = rows.some(r => r.id !== row.id && normalizeName(r.name) === key)
     if (duplicate) {
-      setNameError(row.id, 'Store name must be unique for this type.')
+      setNameError(row.id, 'Store instance names must be unique.')
       return false
     }
     return true
@@ -360,8 +364,9 @@ function createStores() {
       id: m.id,
       name: m.name.trim(),
       type: m.type,
-      storage: m.storage?.trim() || defaultStorageForType(m.type),
-      backup_storage: m.type === 'database' ? (m.backup_storage?.trim() || '10Gi') : undefined,
+      storage: m.storage?.trim() || defaultStorage(),
+      names: m.names ?? ['default'],
+      backups: m.backups ?? false,
       creation_timestamp: m.creation_timestamp ?? nowIso,
     }))
 

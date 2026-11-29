@@ -17,7 +17,6 @@ from workspace_api import config, views
 from workspace_api.tests.test_views import _dev_token
 
 DATA_URL = "https://ws-alice.lab.example.org/"
-SESSION_URL = "https://ws-alice-notebook.lab.example.org/"
 
 
 @pytest.fixture
@@ -27,7 +26,6 @@ def endpoint_workspace(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         spec={"endpoints": [{"name": "spec-only", "url": DATA_URL, "ready": True}]},
         status={
             "conditions": [{"type": "Ready", "status": "True"}],
-            "sessions": [{"name": "notebook", "state": "started", "phase": "Running", "url": SESSION_URL}],
         },
     )
     monkeypatch.setattr(views, "_get_cr", lambda _api, kind, *_args, **_kwargs: datalab if kind == views.KIND_DATALAB else None)
@@ -52,7 +50,7 @@ def _sidebar_links(response: Response) -> list[dict[str, str]]:
     return json.loads(base64.b64decode(match[1]))
 
 
-def test_ready_published_endpoints_join_session_links(client: TestClient, endpoint_workspace: SimpleNamespace) -> None:
+def test_ready_published_endpoints_supply_navigation_links(client: TestClient, endpoint_workspace: SimpleNamespace) -> None:
     endpoints = [
         {"name": "data", "url": DATA_URL, "ready": True},
         {"name": "Catalog", "url": "https://catalog.example.org/browse?view=team#items", "ready": True},
@@ -67,7 +65,6 @@ def test_ready_published_endpoints_join_session_links(client: TestClient, endpoi
     assert _sidebar_links(_workspace_response(client, html=True)) == [
         {"id": "Data", "url": DATA_URL},
         {"id": "Catalog", "url": "https://catalog.example.org/browse?view=team#items"},
-        {"id": "Datalab (notebook)", "url": SESSION_URL},
     ]
     endpoint_workspace.read_secret.assert_not_called()
 
@@ -90,7 +87,7 @@ def test_absent_or_invalid_endpoints_do_not_break_workspace_links(
     assert response.status_code == 200
     assert response.json()["datalab"]["endpoints"] == []
     assert response.json()["status"] == "ready"
-    assert _sidebar_links(_workspace_response(client, html=True)) == [{"id": "Datalab (notebook)", "url": SESSION_URL}]
+    assert _sidebar_links(_workspace_response(client, html=True)) == []
 
 
 def test_invalid_endpoint_metadata_adds_no_links(client: TestClient, endpoint_workspace: SimpleNamespace) -> None:
@@ -115,4 +112,4 @@ def test_invalid_endpoint_metadata_adds_no_links(client: TestClient, endpoint_wo
     endpoints = response.json()["datalab"]["endpoints"]
     assert all(endpoint["ready"] is False for endpoint in endpoints)
     assert response.json()["status"] == "ready"
-    assert _sidebar_links(_workspace_response(client, html=True)) == [{"id": "Datalab (notebook)", "url": SESSION_URL}]
+    assert _sidebar_links(_workspace_response(client, html=True)) == []

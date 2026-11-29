@@ -19,14 +19,6 @@
           </q-chip>
         </q-card-section>
 
-        <template v-if="sessionStorageLabel !== null">
-          <q-separator/>
-          <q-card-section class="entity-line">
-            <span class="entity-name">Persistent session storage</span>
-            <span class="storage-total">{{ sessionStorageLabel }}</span>
-          </q-card-section>
-        </template>
-
       </q-card>
       <q-card v-if="canSeeMembers && ws.datalab?.memberships?.length" class="q-mb-md">
         <q-card-section class="row items-center q-py-sm">
@@ -82,14 +74,21 @@
         </q-card>
       </template>
 
-      <q-card v-if="canSeeOAuth2 && ws.datalab?.oauth2?.length" class="q-mb-md">
+      <q-card v-if="ws.datalab?.oauth2?.length" class="q-mb-md">
         <q-card-section class="row items-center q-py-sm">
           <div class="text-subtitle1">OAuth2</div>
           <q-space />
           <span class="attribute attribute-count">{{ ws.datalab.oauth2.length }}</span>
         </q-card-section>
         <q-separator />
-        <ConnectionList :connections="ws.datalab.oauth2" :workspace-name="ws.name" />
+        <q-list dense separator>
+          <q-item v-for="client in ws.datalab.oauth2" :key="client.name">
+            <q-item-section>
+              <q-item-label>{{ client.name }}</q-item-label>
+              <q-item-label caption>{{ client.issuer_url }}</q-item-label>
+            </q-item-section>
+          </q-item>
+        </q-list>
       </q-card>
 
     </div>
@@ -101,14 +100,13 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useLuigiContext } from 'src/composables/useLuigi'
-import type { Workspace } from 'src/models/models'
-import { formatStorageQuantity, sumStorageQuantities } from 'src/services/storageQuantity'
-import ConnectionList from 'src/components/ConnectionList.vue'
-import BucketCard from 'src/components/BucketCard.vue'
-import StoreCard from 'src/components/StoreCard.vue'
-import { otherConnections } from 'src/services/dashboardConnections'
-import { useUserStore } from 'src/stores/userStore'
+import { useLuigiContext } from '@/composables/useLuigi'
+import type { Workspace } from '@/models/models'
+import ConnectionList from '@/components/ConnectionList.vue'
+import BucketCard from '@/components/BucketCard.vue'
+import StoreCard from '@/components/StoreCard.vue'
+import { otherConnections } from '@/services/dashboardConnections'
+import { useUserStore } from '@/stores/userStore'
 
 const errorMessage = ref<string>('')
 const ws = ref<Workspace | null>(null)
@@ -119,14 +117,6 @@ const canSeeMembers = computed(() => userStore.canViewMembers && !!ws.value?.dat
 const canSeeBuckets = computed(() => userStore.canViewBuckets && !!ws.value?.storage?.available)
 const canSeeStores = computed(() => userStore.canViewStores && !!ws.value?.datalab?.available)
 const canSeeConnections = computed(() => userStore.canViewConnectionCredentials && !!ws.value?.datalab?.available)
-const canSeeOAuth2 = computed(() => userStore.canViewOAuth2Credentials && !!ws.value?.datalab?.available)
-
-const sessionStorageLabel = computed(() => {
-  if (!userStore.canViewSessions) return null
-  const total = sumStorageQuantities((ws.value?.datalab?.sessions ?? []).map(session => session.pvc_size))
-  return total === null ? null : formatStorageQuantity(total)
-})
-
 const connections = computed(() => ws.value?.datalab?.connections ?? [])
 const bucketConnections = computed(() => connections.value.filter(connection => connection.type === 's3' && connection.name === 'primary'))
 const virtualClusters = computed(() => connections.value.filter(connection => connection.type === 'vcluster'))
@@ -136,7 +126,7 @@ const serviceConnections = computed(() => {
     canSeeStores.value ? ws.value?.datalab?.stores ?? [] : [],
     canSeeBuckets.value && !!ws.value?.storage?.buckets?.length,
   )
-  const labels: Record<string, string> = { s3: 'S3', postgres: 'PostgreSQL', mongo: 'MongoDB', redis: 'Redis' }
+  const labels: Record<string, string> = { s3: 'S3', postgres: 'PostgreSQL', valkey: 'Valkey' }
   return [...new Set(remaining.map(connection => connection.type))].map(type => ({
     label: labels[type] ?? type,
     connections: remaining.filter(connection => connection.type === type),

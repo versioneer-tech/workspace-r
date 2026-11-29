@@ -10,10 +10,12 @@
       <q-btn v-if="canManage" color="primary" flat no-caps icon="add" label="Add access profile" @click="openDialog(cluster.name)" />
     </q-card-section>
     <q-table
-      flat dense hide-bottom
+      flat hide-bottom
       :rows="cluster.groups" :columns="columns" row-key="name"
       :rows-per-page-options="[0]" no-data-label="No additional access profiles are configured."
     />
+    <q-separator />
+    <VolumeBindings :workspace-name="workspaceName" :instance="cluster.name" :bindings="cluster.volume_bindings ?? []" :volumes="volumes" @refresh="emit('refresh')" />
   </q-card>
 
   <q-dialog v-model="dialogOpen" :persistent="saving">
@@ -41,16 +43,18 @@
 </template>
 
 <script setup lang="ts">
-import { apiErrorMessage } from 'src/services/apiErrors'
+import { apiErrorMessage } from '@/services/apiErrors'
 import { computed, ref } from 'vue'
 import { useQuasar, type QTableColumn } from 'quasar'
-import type { VCluster, VClusterGroup } from 'src/models/models'
-import { createVClusterGroup } from 'src/services/api'
-import { namespaceError, profileNameError } from 'src/services/vclusterGroups'
-import { useUserStore } from 'src/stores/userStore'
+import type { VCluster, VClusterGroup } from '@/models/models'
+import { createVClusterGroup } from '@/services/api'
+import { namespaceError, profileNameError } from '@/services/vclusterGroups'
+import { useUserStore } from '@/stores/userStore'
+import VolumeBindings from '@/components/VolumeBindings.vue'
+import type { Volume } from '@/models/models'
 
-const props = defineProps<{ workspaceName: string; vclusters: VCluster[] }>()
-const emit = defineEmits<{ 'update:vclusters': [VCluster[]] }>()
+const props = defineProps<{ workspaceName: string; vclusters: VCluster[]; volumes: Volume[] }>()
+const emit = defineEmits<{ 'update:vclusters': [VCluster[]]; refresh: [] }>()
 const userStore = useUserStore()
 const canManage = computed(() => userStore.hasPermission('MANAGE_VCLUSTERS'))
 const $q = useQuasar()

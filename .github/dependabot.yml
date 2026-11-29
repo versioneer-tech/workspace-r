@@ -5,8 +5,8 @@ updates:
     schedule:
       interval: daily
     groups:
-      python-images:
-        patterns: [python]
+      container-images:
+        patterns: [python, node, "ghcr.io/astral-sh/uv"]
     ignore:
       - dependency-name: python
         update-types: [version-update:semver-major, version-update:semver-minor]
@@ -17,6 +17,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
 
   - package-ecosystem: uv
     directory: /
@@ -32,4 +36,22 @@ updates:
       interval: weekly
     groups:
       frontend-dependencies:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /scripts/external
+    schedule:
+      interval: weekly
+    groups:
+      external-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      hooks-minor-patch:
+        patterns: ["*"]
         update-types: [minor, patch]

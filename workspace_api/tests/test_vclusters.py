@@ -49,8 +49,8 @@ def test_workspace_lists_configured_additional_vcluster_groups(client: TestClien
     assert response.status_code == 200
     assert response.json()["datalab"]["vclusters"] == (
         [
-            {"name": "vc0", "groups": [{"name": "namespace-demo", "namespace": "demo", "role": "view"}]},
-            {"name": "vc1", "groups": []},
+            {"name": "vc0", "groups": [{"name": "namespace-demo", "namespace": "demo", "role": "view"}], "volume_bindings": []},
+            {"name": "vc1", "groups": [], "volume_bindings": []},
         ]
         if visible
         else []
@@ -162,8 +162,8 @@ def test_normal_workspace_uses_published_vcluster_profiles(client: TestClient, v
     response = client.get("/workspaces/ws-alice?resolve_connections=none", headers=_headers())
     assert response.status_code == 200
     assert response.json()["datalab"]["vclusters"] == [
-        {"name": "vc0", "groups": []},
-        {"name": "vc2", "groups": [{"name": "editors", "namespace": "analysis", "role": "edit", "ready": False}]},
+        {"name": "vc0", "groups": [], "volume_bindings": []},
+        {"name": "vc2", "groups": [{"name": "editors", "namespace": "analysis", "role": "edit", "ready": False}], "volume_bindings": []},
     ]
     vcluster_api.get.return_value.status = {}
     response = client.get("/workspaces/ws-alice?resolve_connections=none", headers=_headers())

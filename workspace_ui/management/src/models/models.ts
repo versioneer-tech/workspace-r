@@ -1,22 +1,20 @@
-import type {WorkspaceStatus} from 'src/types/workspace'
+import type {WorkspaceStatus} from '@/types/workspace'
 
 export type UserPermission =
   | 'VIEW_BUCKETS'
   | 'VIEW_CONNECTION_CREDENTIALS'
-  | 'VIEW_OAUTH2_CREDENTIALS'
   | 'VIEW_MEMBERS'
   | 'VIEW_STORES'
-  | 'VIEW_SESSIONS'
   | 'VIEW_VCLUSTERS'
+  | 'VIEW_VOLUMES'
   | 'ISSUE_TOKENS'
   | 'MANAGE_BUCKETS'
   | 'MANAGE_MEMBERS'
   | 'MANAGE_STORES'
-  | 'MANAGE_SESSIONS'
   | 'MANAGE_VCLUSTERS'
+  | 'MANAGE_VOLUMES'
 
-export type StoreType = 'database' | 'cache' | 'document'
-export type SessionState = 'started' | 'stopped'
+export type StoreType = 'database' | 'cache'
 
 export type BucketLifecycleRuleMode = 'Notify' | 'Delete'
 
@@ -38,9 +36,13 @@ export interface Connection {
   name: string
   type: string
   ready: boolean
-  secret_ref: { name: string; namespace: string }
+  secret_ref?: { name: string; namespace: string }
+  scope?: string
+  bucket?: string
   endpoint?: string
   region?: string
+  expiration?: string
+  names?: string[]
   instance?: string
   group?: string
   target_namespace?: string
@@ -49,7 +51,10 @@ export interface Connection {
   resolution_error?: string
 }
 
-export interface OAuth2Connection extends Connection {
+export interface OAuth2Connection {
+  name: string
+  type: string
+  ready: boolean
   issuer_url: string
 }
 
@@ -59,7 +64,8 @@ export interface Store {
   type: StoreType
   instance?: string
   storage?: string | undefined
-  backup_storage?: string | undefined
+  names?: string[]
+  backups?: boolean
   creation_timestamp?: string | undefined
   isNew?: boolean
   isPending?: boolean
@@ -75,30 +81,40 @@ export interface VClusterGroup {
 export interface VCluster {
   name: string
   groups: VClusterGroup[]
+  volume_bindings?: VolumeBinding[]
+}
+
+export interface VolumeTarget {
+  namespace: string
+  name: string
+}
+
+export interface VolumeBinding {
+  name: string
+  target: VolumeTarget
+}
+
+export interface Volume {
+  name: string
+  storage?: string
+  backups?: boolean
+  phase?: 'Pending' | 'Bound' | 'Lost'
+  backup?: { ready_snapshots: number; last_successful_time?: string }
+  binding?: { instance: string; target: VolumeTarget }
+  binding_state: 'available' | 'bound' | 'removing' | 'pending' | 'unavailable'
+  binding_message?: string
+}
+
+export interface VolumeCreate {
+  name: string
+  storage: string
+  backups: boolean
 }
 
 export interface VClusterGroupCreate {
   name: string
   namespace: string
   role: 'view' | 'edit' | 'admin'
-}
-
-export interface WorkspaceSession {
-  phase?: string
-  message?: string
-  pvc_size?: string
-  id?: string
-  name: string
-  state: SessionState
-  url?: string | undefined
-  ready?: boolean
-  isNew?: boolean
-  isPending?: boolean
-}
-
-export interface SessionCreate {
-  name: string
-  state: SessionState
 }
 
 export interface Bucket {
@@ -132,8 +148,7 @@ export interface Datalab {
   available_store_types?: StoreType[]
   stores?: Store[]
   vclusters?: VCluster[]
-  sessions?: WorkspaceSession[]
-  max_sessions?: number
+  volumes?: Volume[]
   endpoints?: { name: string; url?: string; ready: boolean }[]
   connections?: Connection[]
   oauth2?: OAuth2Connection[]
@@ -175,13 +190,12 @@ export interface WorkspaceEditUI {
   available_store_types: StoreType[]
   stores: Store[]
   vclusters: VCluster[]
-  sessions: WorkspaceSession[]
-  max_sessions: number
+  volumes: Volume[]
 }
 
 export interface WorkspaceEdit {
   add_memberships: Membership[]
-  add_stores: Pick<Store, 'name' | 'type' | 'storage' | 'backup_storage'>[]
+  add_stores: Pick<Store, 'name' | 'type' | 'storage' | 'names' | 'backups'>[]
   add_buckets: BucketNew[]
   patch_bucket_access_requests?: Bucket[]
 }
@@ -189,7 +203,6 @@ export interface WorkspaceEdit {
 export interface WorkspaceListItem {
   name: string
   url: string
-  sessions: { name: string; url: string }[]
 }
 
 export interface WorkspaceOverview {

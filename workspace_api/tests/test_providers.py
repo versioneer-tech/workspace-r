@@ -76,7 +76,7 @@ def providers(monkeypatch: pytest.MonkeyPatch):
                 continue
             resource = SimpleNamespace(
                 metadata=SimpleNamespace(name="ws-alice", creationTimestamp=None, resourceVersion="1"),
-                spec={"principal": "ws-alice", "buckets": []} if kind == views.KIND_STORAGE else {"users": ["alice"], "sessions": []},
+                spec={"principal": "ws-alice", "buckets": []} if kind == views.KIND_STORAGE else {"users": ["alice"], "stores": {}},
                 status={"conditions": [{"type": "Ready", "status": "True"}]},
             )
             api = mock.Mock()
@@ -100,7 +100,7 @@ def providers(monkeypatch: pytest.MonkeyPatch):
         resources = {**apis, views.KIND_ENVIRONMENT: environment_api, views.KIND_COMPOSITION: composition_api}
         discovery = mock.Mock(side_effect=lambda _api, kind: resources[kind])
         monkeypatch.setattr(views, "_res_optional", discovery)
-        monkeypatch.setattr(views, "_available_store_types", lambda installed: [StoreType.DATABASE] if installed else [])
+        monkeypatch.setattr(views, "_available_store_types", lambda installed: list(StoreType) if installed else [])
         return SimpleNamespace(
             apis=apis,
             discovery=discovery,
@@ -351,7 +351,7 @@ def test_datalab_updates_do_not_use_storage(client: TestClient, providers) -> No
     assert response.status_code == 202
     spec = setup.apis[views.KIND_DATALAB].patch.call_args.kwargs["body"]["spec"]
     assert spec["users"] == ["alice", "bob"]
-    assert spec["databases"]["pg0"]["names"] == ["analytics"]
+    assert spec["stores"]["analytics"] == {"type": "postgres", "names": ["default"], "storage": "1Gi", "backups": False}
     assert all(call.args[1] == views.KIND_DATALAB for call in setup.discovery.call_args_list)
 
 
@@ -432,15 +432,12 @@ def test_disabled_providers_skip_cluster_access(
     response = client.get("/workspaces", headers=headers())
     assert [workspace["name"] for workspace in response.json()] == ([] if both_disabled else ["ws-alice"])
 
-    for kind, disabled, update in (
-        (views.KIND_STORAGE, disable_storage, {"add_buckets": [{"name": "observations"}]}),
-        (views.KIND_DATALAB, disable_datalab, {"add_memberships": [{"member": "bob", "role": "user"}]}),
+    for disabled, update in (
+        (disable_storage, {"add_buckets": [{"name": "observations"}]}),
+        (disable_datalab, {"add_memberships": [{"member": "bob", "role": "user"}]}),
     ):
         if disabled:
             assert client.put("/workspaces/ws-alice", json=update, headers=headers()).status_code == 503
-            if kind == views.KIND_DATALAB:
-                response = client.patch("/workspaces/ws-alice/sessions/default", json={"state": "started"}, headers=headers())
-                assert response.status_code == 503
 
     assert client.delete("/workspaces/ws-alice", headers=headers()).status_code == (404 if both_disabled else 204)
     for api in setup.apis.values():
@@ -470,8 +467,60 @@ def test_workspace_ready_requires_all_published_resources(client: TestClient, pr
         datalab.status["conditions"].append({"type": "Synced", "status": "False"})
     else:
         datalab.status["connections"] = [
-            {"name": "cache", "type": "redis", "ready": False, "secretRef": {"name": "cache", "namespace": "workspace"}}
+            {"name": "cache", "type": "valkey", "ready": False, "secretRef": {"name": "cache", "namespace": "workspace"}}
         ]
     response = client.get("/workspaces/ws-alice?resolve_connections=none", headers=headers())
     assert response.status_code == 200
     assert response.json()["status"] == "provisioning"
+
+
+@pytest.mark.parametrize("use_vcluster", ["true", "false"])
+def test_creation_uses_current_datalab_version_without_sessions(client, providers, monkeypatch, use_vcluster):
+    setup = providers("absent", "missing")
+    monkeypatch.setattr(config, "USE_VCLUSTER", use_vcluster)
+    response = client.post("/workspaces", json=_create_payload(), headers=headers())
+    assert response.status_code == 201
+    resource = setup.apis[views.KIND_DATALAB].create.call_args.args[0]
+    assert resource["apiVersion"] == "versioneer.at/v1"
+    assert resource["spec"]["users"] == ["alice"]
+    assert "sessions" not in resource["spec"]
+    assert resource["spec"].get("vclusters") == ({"vc0": {}} if use_vcluster == "true" else None)
+
+
+def test_current_store_contract_preserves_instance_settings_and_logical_names(client, providers):
+    setup = providers("absent", "present")
+    datalab = setup.apis[views.KIND_DATALAB].get(name="ws-alice")
+    datalab.spec["stores"] = {"pg0": {"type": "postgres", "storage": "5Gi", "names": ["catalog"], "backups": True}}
+    update = {"add_stores": [{"name": "jobs", "type": "cache", "names": ["running", "done"], "storage": "2Gi", "backups": True}]}
+    response = client.put("/workspaces/ws-alice", json=update, headers=headers())
+    assert response.status_code == 202
+    spec = setup.apis[views.KIND_DATALAB].patch.call_args.kwargs["body"]["spec"]
+    assert spec["stores"] == {
+        **datalab.spec["stores"],
+        "jobs": {"type": "valkey", "storage": "2Gi", "names": ["running", "done"], "backups": True},
+    }
+    assert not {"databases", "cacheStores", "documentStores"} & spec.keys()
+
+
+def test_managed_store_reads_publish_names_without_using_declarations(client, providers):
+    setup = providers("absent", "present")
+    datalab = setup.apis[views.KIND_DATALAB].get(name="ws-alice")
+    datalab.spec["stores"] = {"pg0": {"type": "postgres", "storage": "5Gi", "names": ["pending"]}}
+    datalab.status["connections"] = [
+        {"type": "postgres", "name": "pg0", "names": ["catalog"], "ready": True, "secretRef": {"namespace": "workspace", "name": "pg0"}}
+    ]
+    status = client.get("/workspaces/ws-alice?resolve_connections=none", headers=headers()).json()
+    management = client.get("/workspaces/ws-alice?resolve_connections=none&view=management", headers=headers()).json()
+    assert status["datalab"]["stores"][0]["names"] == ["catalog"]
+    assert "storage" not in status["datalab"]["stores"][0]
+    assert management["datalab"]["stores"][0]["names"] == ["pending"]
+    assert management["datalab"]["stores"][0]["storage"] == "5Gi"
+
+
+def test_store_type_changes_fail_without_patching(client, providers):
+    setup = providers("absent", "present")
+    datalab = setup.apis[views.KIND_DATALAB].get(name="ws-alice")
+    datalab.spec["stores"] = {"pg0": {"type": "postgres", "storage": "1Gi"}}
+    response = client.put("/workspaces/ws-alice", json={"add_stores": [{"name": "pg0", "type": "cache"}]}, headers=headers())
+    assert response.status_code == 409
+    setup.apis[views.KIND_DATALAB].patch.assert_not_called()

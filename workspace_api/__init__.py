@@ -83,7 +83,7 @@ def probe() -> dict[str, Any]:
 @app.get("/debug", include_in_schema=False)
 def debug(request: Request) -> dict[str, Any]:
     headers = dict(request.headers.items())
-    if "authorization" in headers and not config.AUTH_DEBUG:
+    if "authorization" in headers:
         headers["authorization"] = "<redacted>"
 
     return {
@@ -111,7 +111,7 @@ async def auth_middleware(request: Request, call_next: Callable[[Request], Await
             "username": "Default",
             "is_admin": True,
             "workspaces": {
-                "*": set(ROLE_TO_PERMISSIONS["ws_admin"]),
+                "*": set(ROLE_TO_PERMISSIONS["ws_admin"]) - {UserPermission.ISSUE_TOKENS},
             },
         }
         return await call_next(request)
@@ -155,7 +155,7 @@ async def auth_middleware(request: Request, call_next: Callable[[Request], Await
             if resource == "workspace-api":
                 if "admin" in roles:
                     is_admin = True
-                    workspaces["*"] = set(ROLE_TO_PERMISSIONS["ws_admin"])
+                    workspaces["*"] = set(ROLE_TO_PERMISSIONS["ws_admin"]) - {UserPermission.ISSUE_TOKENS}
                 continue
 
             if "ws_admin" in roles:
@@ -186,6 +186,10 @@ async def log_middle(request: Request, call_next: Callable[[Request], Awaitable[
     start_time = time.time()
 
     response = await call_next(request)
+
+    if request.url.path.endswith("/token"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
 
     ignored_paths = ["/probe", "/metrics"]
     if request.url.path not in ignored_paths:
