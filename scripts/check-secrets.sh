@@ -13,4 +13,4 @@ git ls-files -z | while IFS= read -r -d '' path; do
   fi
 done
 
-gitleaks dir --redact --no-banner --gitleaks-ignore-path .gitleaksignore "$scan_dir"
+gitleaks dir --redact --no-banner "$scan_dir"
