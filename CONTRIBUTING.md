@@ -1,15 +1,16 @@
 # Contributing
 
-Open an issue before a large change. State the problem, expected result, and
-steps to reproduce a defect. Use synthetic data and remove private details.
+Open an issue before a large change so maintainers can discuss the scope.
+For a bug, include the expected result and steps to reproduce it. Use sample
+data and remove private details.
 
-Keep pull requests focused. Explain the result, relevant checks, and any checks
-that could not run. Follow the setup and validation instructions in
-[README.md](README.md). Add tests for required behavior, defects, or material
-risks. Keep dependency manifests and lockfiles together.
+Keep each pull request focused. Explain what changed, which checks passed,
+and which checks you could not run. Follow the [development and check
+instructions](README.md#development). Add tests for required behavior, a known
+bug, or a material risk. Update dependency manifests and lockfiles together.
 
-Use signed commits and Conventional Commit messages. Maintainers create
-unsigned release tags with Git. See the release procedure in README.md.
+Use signed commits and Conventional Commit messages. Maintainers follow the
+[release procedure](SECURITY.md#release-procedure).
 
-Contributions use the [Apache-2.0 license](LICENSE). Keep existing notices.
-Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+Contributions use [Apache-2.0](LICENSE). Keep existing copyright notices.
+Send vulnerability reports through the [private reporting channel](SECURITY.md#private-reports).
