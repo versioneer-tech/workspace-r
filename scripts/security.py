@@ -388,6 +388,7 @@ def smoke(candidate: Path) -> None:
     manifest = verify(candidate)
     run(["docker", "load", "--input", candidate / "workspace-r.tar"])
     image = manifest["image_id"]
+    # Package metadata can retain the tag spelling while wheel names normalize it.
     package_version = re.sub(
         r"-(alpha|beta|rc)\.(\d+)$", lambda match: {"alpha": "a", "beta": "b", "rc": "rc"}[match[1]] + match[2], manifest["version"]
     )
@@ -401,7 +402,11 @@ def smoke(candidate: Path) -> None:
             image,
             "python",
             "-c",
-            "import importlib.metadata as m; assert m.version('workspace-r') == " + repr(package_version),
+            (
+                "import importlib.metadata as m; actual = m.version('workspace-r'); "
+                f"expected = {(manifest['version'], package_version)!r}; "
+                "assert actual in expected, f'Package version {actual!r} does not match {expected!r}'"
+            ),
         ]
     )
     with tempfile.TemporaryDirectory(prefix="workspace-r-smoke-") as temporary:

@@ -1,6 +1,7 @@
 # Copyright 2026, EOX (https://eox.at) and Versioneer (https://versioneer.at)
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib.metadata
 import importlib.util
 import io
 import tarfile
@@ -11,6 +12,45 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import release, security
+
+
+@pytest.mark.parametrize(
+    "release_version, installed_version",
+    [
+        ("1.0.0", "1.0.0"),
+        ("1.0.0-rc.1", "1.0.0-rc.1"),
+        ("1.0.0-rc.1", "1.0.0rc1"),
+        ("1.0.0-alpha.1", "1.0.0a1"),
+        ("1.0.0-beta.1", "1.0.0b1"),
+        ("0.0.0.dev0+abc123", "0.0.0.dev0+abc123"),
+    ],
+)
+def test_image_smoke_accepts_equivalent_package_versions(monkeypatch, tmp_path, release_version, installed_version):
+    monkeypatch.setattr(security, "verify", lambda _candidate: {"version": release_version, "image_id": "test-image"})
+    monkeypatch.setattr(importlib.metadata, "version", lambda _name: installed_version)
+    checks = []
+
+    def run(arguments) -> None:
+        if arguments[-2] == "-c":
+            exec(arguments[-1])  # noqa: S102 - Execute the generated smoke check with controlled metadata.
+            checks.append("version")
+
+    monkeypatch.setattr(security, "run", run)
+    security.smoke(tmp_path)
+    assert checks == ["version"]
+
+
+def test_image_smoke_rejects_a_different_package_version(monkeypatch, tmp_path):
+    monkeypatch.setattr(security, "verify", lambda _candidate: {"version": "1.0.0-rc.1", "image_id": "test-image"})
+    monkeypatch.setattr(importlib.metadata, "version", lambda _name: "1.0.0rc2")
+
+    def run(arguments) -> None:
+        if arguments[-2] == "-c":
+            exec(arguments[-1])  # noqa: S102 - Execute the generated smoke check with controlled metadata.
+
+    monkeypatch.setattr(security, "run", run)
+    with pytest.raises(AssertionError, match=r"Package version '1\.0\.0rc2' does not match"):
+        security.smoke(tmp_path)
 
 
 def test_release_scan_selection_uses_versions_and_excludes_drafts():
