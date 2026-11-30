@@ -3,8 +3,8 @@ requires = ["hatchling>=1.21.0", "hatch-vcs>=0.4.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "workspace-api"
-description = "Workspace API"
+name = "workspace-r"
+description = "Workspace management API and UI"
 authors = [{ name = "EOX" }, { name = "Versioneer" }]
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -45,9 +45,9 @@ dependencies = [
 dynamic = ["version"]
 
 [project.urls]
-Homepage = "https://github.com/EOEPCA/rm-workspace-api"
-Source = "https://github.com/EOEPCA/rm-workspace-api"
-Bug-Tracker = "https://github.com/EOEPCA/rm-workspace-api/issues"
+Homepage = "https://github.com/versioneer-tech/workspace-r"
+Source = "https://github.com/versioneer-tech/workspace-r"
+Bug-Tracker = "https://github.com/versioneer-tech/workspace-r/issues"
 
 [project.optional-dependencies]
 dev = [
@@ -78,7 +78,7 @@ source = "vcs"
 fallback-version = "0.1.0"
 
 [tool.hatch.version.raw-options]
-dist_name = "workspace-api"
+dist_name = "workspace-r"
 
 [tool.mypy]
 no_implicit_optional = true

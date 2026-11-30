@@ -112,14 +112,14 @@ def test_report_archive_is_stable_for_publication_retries(tmp_path):
 def test_candidate_verification_rejects_changed_bytes_and_missing_scan_inventory(tmp_path, monkeypatch):
     candidate = tmp_path / "candidate"
     candidate.mkdir()
-    for name in ("workspace-api.tar", "source.tar.gz", *security.BUILD_IMAGES):
+    for name in ("workspace-r.tar", "source.tar.gz", *security.BUILD_IMAGES):
         (candidate / name).write_bytes(b"saved artifact")
     manifest = {
         "version": "1.0.0",
         "commit": "a" * 40,
         "image_digest": "sha256:" + "b" * 64,
         "build_images": dict.fromkeys(security.BUILD_IMAGES, "sha256:" + "b" * 64),
-        "files": {name: security.checksum(candidate / name) for name in ("workspace-api.tar", "source.tar.gz", *security.BUILD_IMAGES)},
+        "files": {name: security.checksum(candidate / name) for name in ("workspace-r.tar", "source.tar.gz", *security.BUILD_IMAGES)},
     }
     security.write_json(candidate / "security-manifest.json", manifest)
     monkeypatch.setattr(security, "run", lambda *_args, **_kwargs: SimpleNamespace(stdout=manifest["image_digest"]))
@@ -133,7 +133,7 @@ def test_candidate_verification_rejects_changed_bytes_and_missing_scan_inventory
     )
     with pytest.raises(ValueError, match="complete passing scan record"):
         security.verify(candidate, reports)
-    (candidate / "workspace-api.tar").write_bytes(b"changed")
+    (candidate / "workspace-r.tar").write_bytes(b"changed")
     with pytest.raises(ValueError, match="checksum does not match"):
         security.verify(candidate)
 
@@ -141,7 +141,7 @@ def test_candidate_verification_rejects_changed_bytes_and_missing_scan_inventory
 def test_dirty_candidate_cannot_be_published(monkeypatch, tmp_path):
     monkeypatch.setattr(security, "verify", lambda *_args, **_kwargs: {"dirty": True})
     with pytest.raises(ValueError, match="dirty worktree"):
-        release.publish("example/workspace-api", "1.0.0", "a" * 40, tmp_path, tmp_path, "1", "2")
+        release.publish("example/workspace-r", "1.0.0", "a" * 40, tmp_path, tmp_path, "1", "2")
 
 
 @pytest.mark.parametrize("severity, blocks", [("CRITICAL", True), ("HIGH", False)])

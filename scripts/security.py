@@ -18,7 +18,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?")
-BUILD_IMAGES = {"build-api.tar": "test-workspace-api:api-checks", "build-ui.tar": "test-workspace-api:ui-checks"}
+BUILD_IMAGES = {"build-api.tar": "test-workspace-r:api-checks", "build-ui.tar": "test-workspace-r:ui-checks"}
 
 
 def run(arguments: list[Any], **kwargs: Any) -> subprocess.CompletedProcess:
@@ -99,12 +99,12 @@ def prepare(candidate: Path, version: str, commit: str, image: str, allow_dirty:
         message = "Candidate source must match the commit and have a clean worktree"
         raise ValueError(message)
     candidate.mkdir(parents=True, exist_ok=False)
-    run(["docker", "save", "--output", candidate / "workspace-api.tar", image])
+    run(["docker", "save", "--output", candidate / "workspace-r.tar", image])
     build_images = {}
     for name, reference in BUILD_IMAGES.items():
         run(["docker", "save", "--output", candidate / name, reference])
         build_images[name] = run([tool("crane"), "digest", "--tarball", candidate / name], capture_output=True, text=True).stdout.strip()
-    digest = run([tool("crane"), "digest", "--tarball", candidate / "workspace-api.tar"], capture_output=True, text=True).stdout.strip()
+    digest = run([tool("crane"), "digest", "--tarball", candidate / "workspace-r.tar"], capture_output=True, text=True).stdout.strip()
     if not DIGEST.fullmatch(digest):
         message = "Invalid candidate image digest"
         raise ValueError(message)
@@ -127,7 +127,7 @@ def prepare(candidate: Path, version: str, commit: str, image: str, allow_dirty:
             "platform": info["Os"] + "/" + info["Architecture"],
             "build_images": build_images,
             "base_images": sorted(set(re.findall(r"(?:FROM |COPY --from=)(\S+@sha256:[0-9a-f]{64})", (ROOT / "Dockerfile").read_text()))),
-            "files": {name: checksum(candidate / name) for name in ("workspace-api.tar", "source.tar.gz", *BUILD_IMAGES)},
+            "files": {name: checksum(candidate / name) for name in ("workspace-r.tar", "source.tar.gz", *BUILD_IMAGES)},
             "coverage_limits": [
                 "External services and their images are deployment responsibilities.",
                 "Pinned standalone CI lint and scan tools are outside the saved build-image inventories.",
@@ -144,7 +144,7 @@ def verify(candidate: Path, reports: Path | None = None, version: str | None = N
         message = "Candidate identity does not match"
         raise ValueError(message)
     if (
-        set(manifest["files"]) != {"workspace-api.tar", "source.tar.gz", *BUILD_IMAGES}
+        set(manifest["files"]) != {"workspace-r.tar", "source.tar.gz", *BUILD_IMAGES}
         or set(manifest["build_images"]) != BUILD_IMAGES.keys()
         or not DIGEST.fullmatch(manifest["image_digest"])
     ):
@@ -154,7 +154,7 @@ def verify(candidate: Path, reports: Path | None = None, version: str | None = N
         if checksum(candidate / name) != expected:
             message = f"Candidate checksum does not match: {name}"
             raise ValueError(message)
-    actual = run([tool("crane"), "digest", "--tarball", candidate / "workspace-api.tar"], capture_output=True, text=True).stdout.strip()
+    actual = run([tool("crane"), "digest", "--tarball", candidate / "workspace-r.tar"], capture_output=True, text=True).stdout.strip()
     if actual != manifest["image_digest"]:
         message = "Candidate image manifest digest does not match"
         raise ValueError(message)
@@ -207,7 +207,7 @@ def verify_reports(candidate: Path, reports: Path, manifest: dict[str, Any]) -> 
             raise ValueError(message)
         findings, _ = policy(report, exceptions, datetime.now(UTC).date())
         errors.extend(findings)
-    with tempfile.TemporaryDirectory(prefix="workspace-api-verify-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="workspace-r-verify-") as temporary:
         source = Path(temporary)
         unpack(candidate / "source.tar.gz", source)
         audits = json.loads((reports / "npm-audit.json").read_text())
@@ -308,14 +308,14 @@ def scan(candidate: Path, reports: Path) -> None:
                 "coverage_limits": manifest["coverage_limits"],
             }
         )
-        with tempfile.TemporaryDirectory(prefix="workspace-api-scan-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="workspace-r-scan-") as temporary:
             source = Path(temporary)
             unpack(candidate / "source.tar.gz", source)
             exceptions = json.loads((ROOT / "scripts/vulnerability-exceptions.json").read_text())
             write_json(reports / "vulnerability-exceptions.json", exceptions)
             write_json(reports / "external-components.json", json.loads((source / "scripts/external/components.json").read_text()))
             targets = [
-                ("image", ["image", "--input", candidate / "workspace-api.tar"]),
+                ("image", ["image", "--input", candidate / "workspace-r.tar"]),
                 ("source", ["fs", "--include-dev-deps", source]),
             ]
             targets.extend(
@@ -386,7 +386,7 @@ def scan(candidate: Path, reports: Path) -> None:
 
 def smoke(candidate: Path) -> None:
     manifest = verify(candidate)
-    run(["docker", "load", "--input", candidate / "workspace-api.tar"])
+    run(["docker", "load", "--input", candidate / "workspace-r.tar"])
     image = manifest["image_id"]
     package_version = re.sub(
         r"-(alpha|beta|rc)\.(\d+)$", lambda match: {"alpha": "a", "beta": "b", "rc": "rc"}[match[1]] + match[2], manifest["version"]
@@ -401,10 +401,10 @@ def smoke(candidate: Path) -> None:
             image,
             "python",
             "-c",
-            "import importlib.metadata as m; assert m.version('workspace-api') == " + repr(package_version),
+            "import importlib.metadata as m; assert m.version('workspace-r') == " + repr(package_version),
         ]
     )
-    with tempfile.TemporaryDirectory(prefix="workspace-api-smoke-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="workspace-r-smoke-") as temporary:
         kubeconfig = Path(temporary) / "config"
         kubeconfig.write_text(
             "apiVersion: v1\nkind: Config\nclusters:\n- name: test\n  cluster:\n    server: https://127.0.0.1:9\n"
@@ -443,7 +443,7 @@ def main() -> None:
     parser.add_argument("--reports", type=Path, default=ROOT / "build/security")
     parser.add_argument("--version")
     parser.add_argument("--commit")
-    parser.add_argument("--image", default="test-workspace-api:candidate")
+    parser.add_argument("--image", default="test-workspace-r:candidate")
     parser.add_argument("--allow-dirty", action="store_true")
     args = parser.parse_args()
     if args.command == "prepare":

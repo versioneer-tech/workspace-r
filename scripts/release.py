@@ -97,7 +97,7 @@ def download(repository: str, tag: str, candidate: Path) -> None:
         message = "Cannot scan a draft release"
         raise ValueError(message)
     candidate.mkdir(parents=True, exist_ok=False)
-    for name in ("security-manifest.json", "workspace-api.tar", "source.tar.gz", *security.BUILD_IMAGES):
+    for name in ("security-manifest.json", "workspace-r.tar", "source.tar.gz", *security.BUILD_IMAGES):
         security.run(["gh", "release", "download", tag, "--repo", repository, "--pattern", name, "--dir", candidate])
     manifest = security.verify(candidate, version=tag)
     digest = security.run(
@@ -137,7 +137,7 @@ def upload_assets(repository: str, tag: str, assets: list[Path]) -> bool:
         draft = json.loads(result.stdout)["isDraft"]
     info = api(f"repos/{repository}/releases/tags/{tag}")
     existing_names = {asset["name"] for asset in info["assets"]}
-    with tempfile.TemporaryDirectory(prefix="workspace-api-release-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="workspace-r-release-") as temporary:
         for path in assets:
             if path.name in existing_names:
                 security.run(["gh", "release", "download", tag, "--repo", repository, "--pattern", path.name, "--dir", temporary])
@@ -168,7 +168,7 @@ def publish(repository: str, tag: str, commit: str, candidate: Path, reports: Pa
         if not any(word in existing.stderr for word in ("MANIFEST_UNKNOWN", "NAME_UNKNOWN")):
             message = "Cannot establish whether the release image exists"
             raise ValueError(message)
-        security.run([security.tool("crane"), "push", candidate / "workspace-api.tar", reference])
+        security.run([security.tool("crane"), "push", candidate / "workspace-r.tar", reference])
     actual = security.run([security.tool("crane"), "digest", reference], capture_output=True, text=True).stdout.strip()
     if actual != manifest["image_digest"]:
         message = "Registry did not preserve the checked image digest"

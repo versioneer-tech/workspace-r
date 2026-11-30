@@ -208,7 +208,7 @@ async function refreshVolumeData() {
     if (message.value.startsWith('Error: Could not refresh volumes:')) message.value = ''
   } catch (error) {
     form.value.volumes = form.value.volumes.map(volume => volume.binding_state === 'available'
-      ? { ...volume, binding_state: 'unavailable', binding_message: 'Refresh binding availability before use.' } : volume)
+      ? { ...volume, binding_state: 'unavailable', binding_message: 'Reload the page to check binding availability.' } : volume)
     message.value = `Error: Could not refresh volumes: ${apiErrorMessage(error)}`
   } finally {
     refreshingVolumes = false

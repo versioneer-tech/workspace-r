@@ -1,7 +1,7 @@
 # Manage a workspace
 
-Open `/workspaces` and select a workspace. Use the dashboard to find service
-addresses, copy credentials, and download kubeconfigs. Management tabs depend
+In workspace-r, open `/workspaces` and select a workspace. Use the dashboard to
+find service addresses, copy credentials, and download kubeconfigs. Management tabs depend
 on your role and the installed providers. Ready browser services also appear as links.
 [Permissions](permissions.md) lists the access each role grants.
 
@@ -76,7 +76,7 @@ To make a volume available inside a virtual cluster:
 
 Each volume can have one binding across all virtual clusters. The selector
 shows existing bindings and disables volumes that are unavailable or waiting
-for cleanup. Use **Refresh** to reload the state.
+for cleanup. Reload the page to check the latest state.
 
 Before removing a binding, stop and remove the Pods that use it. Removing the
 binding keeps the host volume. The volume and its old target PVC name stay

@@ -20,7 +20,7 @@ from workspace_api import config
 from workspace_api.models import ROLE_TO_PERMISSIONS, UserPermission
 from workspace_api.static import UIStaticFiles
 
-app = FastAPI(title="Workspace API")
+app = FastAPI(title="workspace-r API")
 templates = None
 
 logger = logging.getLogger(__name__)

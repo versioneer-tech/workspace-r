@@ -1,13 +1,20 @@
 <!-- markdownlint-disable-next-line MD033 -->
-# <img src="images/versioneer-logo.png" height="48" alt="Versioneer logo" /> Workspace API & UI
+# <img src="images/versioneer-logo.png" height="48" alt="Versioneer logo" /> workspace-r
 
-[![CI & Trivy](https://img.shields.io/github/actions/workflow/status/EOEPCA/rm-workspace-api/tag.yaml?branch=main&event=push&label=CI%20%26%20Trivy)](https://github.com/EOEPCA/rm-workspace-api/actions/workflows/tag.yaml?query=branch%3Amain+event%3Apush)
-[![Image version](https://img.shields.io/github/v/tag/EOEPCA/rm-workspace-api?sort=semver&label=image)](https://github.com/EOEPCA/rm-workspace-api/pkgs/container/rm-workspace-api)
+[![CI & Trivy](https://img.shields.io/github/actions/workflow/status/versioneer-tech/workspace-r/ci.yml?branch=main&event=push&label=CI%20%26%20Trivy)](https://github.com/versioneer-tech/workspace-r/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
+[![Image version](https://img.shields.io/github/v/tag/versioneer-tech/workspace-r?sort=semver&label=image)](https://github.com/versioneer-tech/workspace-r/pkgs/container/workspace-r)
 [![Dependabot configured](https://img.shields.io/badge/Dependabot-configured-0366d6?logo=dependabot)](.github/dependabot.yml)
-[![License](https://img.shields.io/github/license/EOEPCA/rm-workspace-api)](LICENSE)
+[![License](https://img.shields.io/github/license/versioneer-tech/workspace-r)](LICENSE)
 
-Manage workspace buckets, PostgreSQL and Valkey stores, members, volumes, and
-virtual Kubernetes access through a web UI or HTTP API.
+workspace-r manages workspace buckets, PostgreSQL and Valkey stores, members,
+volumes, and virtual Kubernetes access through a web UI or HTTP API.
+
+> [!NOTE]
+> The `main` branch uses [provider-storage](https://github.com/versioneer-tech/provider-storage)
+> and [provider-datalab](https://github.com/versioneer-tech/provider-datalab)
+> with API version `versioneer.at/v1`.
+> The upstream [EOEPCA/rm-workspace-api](https://github.com/EOEPCA/rm-workspace-api)
+> project (now deprecated) maintains the old series, limited to `pkg.internal/v1beta2`.
 
 Open `/workspaces` to choose a workspace. The dashboard has service connections
 and credentials; Management has the resource controls. The running API's
@@ -28,7 +35,7 @@ in [Security](SECURITY.md#deployment-boundary).
 Build the image with the API and UI:
 
 ```bash
-docker build --pull --build-arg VERSION=0.0.0+local -t workspace-api .
+docker build --pull --build-arg VERSION=0.0.0+local -t workspace-r .
 ```
 
 Run it with a mounted kubeconfig or Kubernetes ServiceAccount, set `UI_MODE=ui`,
@@ -113,6 +120,15 @@ live provider tests need an isolated test cluster.
 [Security](SECURITY.md#checks-and-release-policy) describes the CI and scan
 policy. Maintainers use the [release procedure](SECURITY.md#release-procedure).
 See [Contributing](CONTRIBUTING.md) before submitting a change.
+
+## Origins
+
+workspace-r is based on [rm-workspace-api](https://github.com/EOEPCA/rm-workspace-api),
+originally developed as part of the [EOEPCA project](https://eoepca.org/).
+
+The [European Space Agency (ESA)](https://www.esa.int/) supports EOEPCA, which
+provides a [reference architecture](https://eoepca.readthedocs.io/projects/architecture/en/latest/)
+for Earth observation platforms.
 
 ## License
 

@@ -15,7 +15,7 @@ from typing import Any
 
 
 def install(name: str, spec: dict[str, Any], destination: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="workspace-api-tool-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="workspace-r-tool-") as temporary:
         archive = Path(temporary) / "download"
         with urllib.request.urlopen(spec["url"], timeout=60) as response:  # noqa: S310
             archive.write_bytes(response.read())

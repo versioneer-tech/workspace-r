@@ -23,7 +23,7 @@ RUN uv sync --locked --no-dev --extra prod --no-install-project --no-cache
 FROM api-deps AS api-builder
 COPY workspace_api/ ./workspace_api
 ARG VERSION
-RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_WORKSPACE_API="$VERSION" \
+RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_WORKSPACE_R="$VERSION" \
     uv sync --locked --no-dev --extra prod --no-editable --no-cache
 
 FROM api-base AS api-test-deps
@@ -32,7 +32,7 @@ RUN uv sync --locked --extra dev --extra prod --no-install-project --no-cache
 FROM api-test-deps AS api-test
 COPY . .
 ARG VERSION
-RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_WORKSPACE_API="$VERSION" \
+RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_WORKSPACE_R="$VERSION" \
     uv sync --locked --extra dev --extra prod --no-editable --no-cache \
  && KUBECONFIG=/tmp/no-cluster-config uv run --no-sync pytest workspace_api/tests
 
@@ -89,8 +89,8 @@ LABEL version=${VERSION}
 COPY --from=api-builder /opt/venv /opt/venv
 
 COPY --from=ui-dist --chown=app:app / ${UI_DIST_DIR}/
-COPY workspace_ui/management/package.json workspace_ui/management/package-lock.json /usr/share/workspace-api/frontend/
-COPY scripts/external/ /usr/share/workspace-api/external/
+COPY workspace_ui/management/package.json workspace_ui/management/package-lock.json /usr/share/workspace-r/frontend/
+COPY scripts/external/ /usr/share/workspace-r/external/
 
 COPY resources/gunicorn.conf.py /etc/gunicorn.conf.py
 

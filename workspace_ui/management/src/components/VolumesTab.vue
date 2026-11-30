@@ -2,7 +2,6 @@
   <div class="row items-center q-mb-sm">
     <div class="text-body1">Volumes</div>
     <q-space />
-    <q-btn flat no-caps icon="refresh" label="Refresh" @click="emit('refresh')" />
     <q-btn v-if="canManage" flat no-caps color="primary" icon="add" label="Add volume" @click="openDialog" />
   </div>
   <q-table flat bordered :rows="volumes" :columns="columns" row-key="name" :rows-per-page-options="[0]" no-data-label="No volumes are configured." />
@@ -15,7 +14,6 @@
           <q-input v-model="storage" label="Size" hint="For example, 1Gi or 500Mi" outlined dense :disable="saving"
             :rules="[value => /^[1-9][0-9]*(Mi|Gi|Ti)$/.test(value) || 'Enter a positive size in Mi, Gi, or Ti.']" />
           <q-checkbox v-model="backups" label="Enable scheduled backups" :disable="saving" />
-          <div class="text-caption">The platform operator must configure backup support.</div>
         </q-card-section>
         <q-card-actions align="right">
           <q-btn flat no-caps label="Cancel" v-close-popup :disable="saving" />

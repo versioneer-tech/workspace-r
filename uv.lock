@@ -1631,7 +1631,7 @@ wheels = [
 ]
 
 [[package]]
-name = "workspace-api"
+name = "workspace-r"
 source = { editable = "." }
 dependencies = [
     { name = "aiocache", extra = ["memcached"] },

@@ -101,7 +101,7 @@ needs `ws_api` and `s3_project-a`, then requests
 | `expiration` | Access token expiry as a UTC timestamp. |
 
 The endpoint and region also appear as `AWS_ENDPOINT_URL` and `AWS_REGION`
-in the credentials. The token needs both the workspace and Workspace API
+in the credentials. The token needs both the workspace and workspace-r API
 audiences. Export connections have no Secret reference: their signing values
 are public identifiers, and access depends on the token and export role.
 

@@ -2,7 +2,6 @@
   <q-card-section class="row items-center q-py-sm">
     <div class="text-subtitle1">Volume bindings for {{ instance }}</div>
     <q-space />
-    <q-btn flat no-caps icon="refresh" label="Refresh" @click="emit('refresh')" />
     <q-btn v-if="canManage" flat no-caps color="primary" icon="add" label="Add volume binding" @click="openDialog" />
   </q-card-section>
   <q-table flat hide-bottom :rows="rows" :columns="columns" row-key="name" :rows-per-page-options="[0]" no-data-label="No volume bindings are configured.">
