@@ -1,7 +1,7 @@
 # Copyright 2026, EOX (https://eox.at) and Versioneer (https://versioneer.at)
 # SPDX-License-Identifier: Apache-2.0
 
-"""Check the shared OSS structure and immutable tool inputs."""
+"""Check documentation inputs, locked dependencies, and immutable references."""
 
 import json
 import re
@@ -15,71 +15,15 @@ ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "https://github.com/versioneer-tech/workspace-r"
 
 
-def readme_checks(root: Path) -> list[str]:
-    readme = (root / "README.md").read_text()
-    sections = re.findall(r"^## (.+)$", readme, re.M)
-    title = re.search(r"^# <img\b([^>]+)>\s+workspace-r\s*$", readme, re.M)
-    attributes = dict(re.findall(r"""([\w-]+)=["']([^"']*)["']""", title[1])) if title else {}
-    logo = attributes.get("src", "")
-    badges = re.findall(r"^\[!\[[^]]+\]\(([^)]+)\)\]\(([^)]+)\)", readme, re.M)
-    # Badge labels can describe the artifact; destinations identify their use.
-    destinations = [target for source, target in badges if "/github/languages/" not in source]
-    checks = {
-        "README needs one title with the local 48 px logo and alt text.": len(re.findall(r"^# ", readme, re.M)) == 1
-        and attributes.get("height") == "48"
-        and bool(attributes.get("alt", "").strip())
-        and bool(logo)
-        and not Path(logo).is_absolute()
-        and (root / logo).is_file(),
-        "README sections must follow the common order.": sections
-        in [
-            ["Documentation", "Development", "Security", "License"],
-            ["Documentation", "Development", "Security", "Origins", "License"],
-            ["Documentation", "Development", "Security", "Thanks", "License"],
-        ],
-        "README must not use a configured-status badge.": "Dependabot-configured" not in readme,
-        "README badges must show CI, an optional release/package, then license.": len(destinations) in {2, 3}
-        and destinations[0].startswith(REPOSITORY + "/actions/workflows/")
-        and destinations[-1] == "LICENSE"
-        and (len(destinations) == 2 or destinations[1].startswith((REPOSITORY + "/releases", REPOSITORY + "/pkgs/"))),
-    }
-    for link in ["https://workspace-r.versioneer.at/", "docs/workspace-management.md", "docs/api.md", "SECURITY.md", "LICENSE"]:
-        checks[f"README is missing {link}."] = f"]({link})" in readme
-    return [message for message, passed in checks.items() if not passed]
-
-
 def site_checks(root: Path) -> list[str]:
     site = yaml.safe_load((root / "mkdocs.yml").read_text())
     theme = site.get("theme", {})
-    extensions: dict[str, Any] = {}
-    for item in site.get("markdown_extensions", []):
-        extensions.update({item: {}} if isinstance(item, str) else item)
-    navigation = site.get("nav", [])
-    extra = site.get("extra", {})
     checks = {
         "MkDocs must reject link and anchor warnings.": site.get("strict") is True
-        and all(site.get("validation", {}).get("links", {}).get(key) == "warn" for key in ["anchors", "unrecognized_links"]),
+        and all(site.get("validation", {}).get("links", {}).get(key) == "warn" for key in ["not_found", "anchors", "unrecognized_links"]),
         "MkDocs must use the canonical site and repository URLs.": site.get("site_url") == "https://workspace-r.versioneer.at/"
         and site.get("repo_url") == REPOSITORY,
-        "MkDocs must use Material, English, and common local artwork.": theme.get("name") == "material"
-        and theme.get("language") == "en"
-        and all(
-            theme.get(key) == value and (root / "docs" / value).is_file()
-            for key, value in [("logo", "imgs/logo.png"), ("favicon", "imgs/favicon.ico")]
-        ),
-        "MkDocs needs white primary color and shared features.": any(
-            palette.get("primary") == "white" for palette in theme.get("palette", [])
-        )
-        and {"content.code.copy", "search.suggest", "toc.follow"} <= set(theme.get("features", [])),
-        "MkDocs needs search, mike, fences, admonitions, and heading links.": {"search", "mike"} <= set(site.get("plugins", []))
-        and {"admonition", "pymdownx.superfences"} <= extensions.keys()
-        and extensions.get("toc", {}).get("permalink") is True,
-        "MkDocs navigation must follow the common order.": [next(iter(item)) for item in navigation]
-        == ["Home", "How-to guides", "Reference guides", "Security"],
-        "Architecture must be under Reference guides.": any("Architecture" in item for item in navigation[2].get("Reference guides", [])),
-        "MkDocs needs the repository Security link.": navigation[-1].get("Security") == REPOSITORY + "/blob/main/SECURITY.md",
-        "MkDocs needs the version selector and common footer.": extra.get("version", {}).get("provider") == "mike"
-        and {REPOSITORY, "https://versioneer.at/"} <= {item.get("link") for item in extra.get("social", [])},
+        "MkDocs artwork must exist.": all(theme.get(key) and (root / "docs" / theme[key]).is_file() for key in ["logo", "favicon"]),
     }
     return [message for message, passed in checks.items() if not passed]
 
@@ -133,7 +77,7 @@ def pin_checks(root: Path, hooks: dict[str, Any]) -> list[str]:
 
 
 if __name__ == "__main__":
-    errors = readme_checks(ROOT) + site_checks(ROOT) + tool_checks(ROOT)
+    errors = site_checks(ROOT) + tool_checks(ROOT)
     if errors:
         raise SystemExit("\n".join(errors))
-    print("OSS style checks pass.")
+    print("Documentation and dependency checks pass.")

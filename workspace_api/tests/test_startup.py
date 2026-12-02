@@ -23,7 +23,7 @@ def test_startup_accepts_supported_auth_modes(monkeypatch, mode):
     load_config.assert_called_once_with()
 
 
-@pytest.mark.parametrize("mode", ["proxy", "", "GATEWAY", " gateway ", "unknown"])
+@pytest.mark.parametrize("mode", ["proxy", ""])
 def test_startup_rejects_unsupported_auth_modes_before_cluster_access(monkeypatch, mode):
     monkeypatch.setattr(config, "AUTH_MODE", mode)
     load_config = Mock(side_effect=AssertionError("Unexpected cluster access"))

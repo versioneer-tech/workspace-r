@@ -50,5 +50,6 @@ extra:
       link: https://versioneer.at/
 validation:
   links:
+    not_found: warn
     anchors: warn
     unrecognized_links: warn

@@ -27,7 +27,6 @@ def documentation_only(paths: list[str]) -> bool:
                 ".ico",
             }
         )
-        or path == "tests/README.md"
         or (path.endswith(".md") and ("/" not in path or path.startswith(".github/")))
         for path in paths
     )

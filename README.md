@@ -132,19 +132,27 @@ make check-runtime
 
 When the selector prints `docs_only=true`, run only `check-docs`. Otherwise,
 run both targets. An empty or unavailable comparison selects all checks;
-manual CI runs also run all checks.
+manual CI runs and release calls also run all checks.
 Changes to `mkdocs.yml` select full checks because it controls plugins and
 hooks used in documentation builds and release publication.
 
-`check-runtime` runs lint and type checks, then backend and frontend tests in
-Docker. The docs target checks local links, anchors, style, and a strict site
-build. Preview the site with `uv run --locked mkdocs serve`. For direct frontend
-checks, run `npm test`, `npm run lint`, and
-`npm run build` in `workspace_ui/management`. Backend units mock Kubernetes;
-live provider tests need an isolated test cluster.
+`check-runtime` runs lint and types, then backend and frontend tests in Docker.
+The docs target runs file and Python checks through hooks, validates links and
+dependency pins, and builds the site strictly. CI uses that target and runs the
+Docker tests once in the candidate job. Preview the site with
+`uv run --locked mkdocs serve`.
 
-For a saved production candidate, run `make candidate smoke-candidate security
-security-verify VERSION=<version>` after the selected checks. This builds the UI,
+| Check | Command | Scope |
+| --- | --- | --- |
+| Backend units | `uv run --locked pytest workspace_api/tests` | Mocked Kubernetes, API permissions, resource changes, release and scan safety |
+| Frontend units and lint | `npm test` and `npm run lint` in `workspace_ui/management` | UI actions, credential requests, provider choices, and volume state; no browser |
+| Frontend build | `npm run build` in `workspace_ui/management` | Production assets and type checks |
+
+No live provider suite is part of these targets. Live checks need an isolated
+test cluster, installed providers, and a separate choice of target and access.
+
+For full checks with a saved production candidate, run `make check-docs candidate
+smoke-candidate security security-verify VERSION=<version>`. This builds the UI,
 saves images in `build/candidate`, and verifies startup, a sample service path,
 SBOMs, and scan records in `build/security`. It needs Docker, registry access,
 and current vulnerability data.

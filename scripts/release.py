@@ -1,7 +1,7 @@
 # Copyright 2026, EOX (https://eox.at) and Versioneer (https://versioneer.at)
 # SPDX-License-Identifier: Apache-2.0
 
-"""Qualify, publish, and select saved release candidates."""
+"""Publish checked candidates and select published releases for scans."""
 
 import argparse
 import gzip
@@ -46,48 +46,6 @@ def select(items: list[dict[str, Any]], requested: list[str]) -> list[str]:
     latest = max(stable, key=version_key) if stable else None
     candidates = [tag for tag in published if "-rc." in tag and (latest is None or version_key(tag)[:3] > version_key(latest)[:3])]
     return ([latest] if latest else []) + ([max(candidates, key=version_key)] if candidates else [])
-
-
-def qualify(repository: str, commit: str) -> None:
-    branch = api(f"repos/{repository}")["default_branch"]
-    info = api(f"repos/{repository}/branches/{branch}")
-    comparison = api(f"repos/{repository}/compare/{commit}...{branch}")
-    if not info["protected"] or comparison["merge_base_commit"]["sha"] != commit:
-        message = "Release commit must belong to the protected default branch"
-        raise ValueError(message)
-    pages = json.loads(
-        security.run(
-            ["gh", "api", "--paginate", "--slurp", f"repos/{repository}/actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100"],
-            capture_output=True,
-            text=True,
-        ).stdout
-    )
-    for workflow in (item for page in pages for item in page["workflow_runs"]):
-        if (
-            workflow["head_sha"] != commit
-            or workflow["head_branch"] != branch
-            or workflow["event"] not in {"push", "workflow_dispatch"}
-            or workflow["conclusion"] != "success"
-        ):
-            continue
-        batches = json.loads(
-            security.run(
-                [
-                    "gh",
-                    "api",
-                    "--paginate",
-                    "--slurp",
-                    f"repos/{repository}/actions/runs/{workflow['id']}/attempts/{workflow['run_attempt']}/jobs?per_page=100",
-                ],
-                capture_output=True,
-                text=True,
-            ).stdout
-        )
-        passed = {job["name"] for batch in batches for job in batch["jobs"] if job["conclusion"] == "success"}
-        if {"changes", "documentation", "runtime", "candidate / candidate", "required_checks"} <= passed:
-            return
-    message = "Release commit needs a successful full default-branch CI run; run CI manually after docs-only changes"
-    raise ValueError(message)
 
 
 def download(repository: str, tag: str, candidate: Path) -> None:
@@ -210,7 +168,7 @@ def publish(repository: str, tag: str, commit: str, candidate: Path, reports: Pa
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("qualify", "select", "download", "publish"))
+    parser.add_argument("command", choices=("select", "download", "publish"))
     parser.add_argument("--repository", required=True)
     parser.add_argument("--commit")
     parser.add_argument("--tag")
@@ -222,8 +180,6 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "select":
         print(json.dumps({"include": [{"tag": tag} for tag in select(releases(args.repository), args.tags.split())]}))
-    elif args.command == "qualify":
-        qualify(args.repository, args.commit)
     elif args.command == "download":
         try:
             download(args.repository, args.tag, args.candidate)

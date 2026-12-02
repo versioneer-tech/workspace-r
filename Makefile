@@ -16,7 +16,7 @@ check-docs:
 	$(UV) run --locked mkdocs build --strict
 	build/tools/actionlint
 	python3 -c 'from pathlib import Path; assert all(Path(p).is_file() for p in ("README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md"))'
-	python3 -c 'from scripts.security import ROOT, check_external_components; check_external_components(ROOT)'
+	$(UV) run --locked python -c 'from scripts.security import ROOT, check_external_components; check_external_components(ROOT)'
 	git diff --check
 
 check-runtime:

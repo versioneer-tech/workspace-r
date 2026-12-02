@@ -18,42 +18,34 @@ from scripts import release, security
 
 
 @pytest.mark.parametrize(
-    "release_version, installed_version",
+    "release_version, installed_version, matches",
     [
-        ("1.0.0", "1.0.0"),
-        ("1.0.0-rc.1", "1.0.0-rc.1"),
-        ("1.0.0-rc.1", "1.0.0rc1"),
-        ("1.0.0-alpha.1", "1.0.0a1"),
-        ("1.0.0-beta.1", "1.0.0b1"),
-        ("0.0.0.dev0+abc123", "0.0.0.dev0+abc123"),
+        ("1.0.0", "1.0.0", True),
+        ("1.0.0-rc.1", "1.0.0-rc.1", True),
+        ("1.0.0-rc.1", "1.0.0rc1", True),
+        ("1.0.0-alpha.1", "1.0.0a1", True),
+        ("1.0.0-beta.1", "1.0.0b1", True),
+        ("0.0.0.dev0+abc123", "0.0.0.dev0+abc123", True),
+        ("1.0.0-rc.1", "1.0.0rc2", False),
     ],
 )
-def test_image_smoke_accepts_equivalent_package_versions(monkeypatch, tmp_path, release_version, installed_version):
+def test_image_smoke_checks_the_installed_package_version(monkeypatch, tmp_path, release_version, installed_version, matches):
     monkeypatch.setattr(security, "verify", lambda _candidate: {"version": release_version, "image_id": "test-image"})
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: installed_version)
     checks = []
 
     def run(arguments) -> None:
         if arguments[-2] == "-c":
-            exec(arguments[-1])  # noqa: S102 - Execute the generated smoke check with controlled metadata.
+            exec(arguments[-1])  # noqa: S102 - Execute the smoke check with controlled metadata.
             checks.append("version")
 
     monkeypatch.setattr(security, "run", run)
-    security.smoke(tmp_path)
-    assert checks == ["version"]
-
-
-def test_image_smoke_rejects_a_different_package_version(monkeypatch, tmp_path):
-    monkeypatch.setattr(security, "verify", lambda _candidate: {"version": "1.0.0-rc.1", "image_id": "test-image"})
-    monkeypatch.setattr(importlib.metadata, "version", lambda _name: "1.0.0rc2")
-
-    def run(arguments) -> None:
-        if arguments[-2] == "-c":
-            exec(arguments[-1])  # noqa: S102 - Execute the generated smoke check with controlled metadata.
-
-    monkeypatch.setattr(security, "run", run)
-    with pytest.raises(AssertionError, match=r"Package version '1\.0\.0rc2' does not match"):
+    if matches:
         security.smoke(tmp_path)
+        assert checks == ["version"]
+    else:
+        with pytest.raises(AssertionError, match="does not match"):
+            security.smoke(tmp_path)
 
 
 def test_release_scan_selection_uses_versions_and_excludes_drafts():
@@ -143,7 +135,9 @@ def test_release_lookup_failure_does_not_create_a_draft(monkeypatch):
         release.upload_assets("example/workspace-r", "1.0.0-rc.1", [])
 
 
-@pytest.mark.parametrize("severity, fixed, blocks", [("CRITICAL", "", True), ("HIGH", "2", True), ("MEDIUM", "2", False)])
+@pytest.mark.parametrize(
+    "severity, fixed, blocks", [("CRITICAL", "", True), ("HIGH", "2", True), ("HIGH", "", False), ("MEDIUM", "2", False)]
+)
 def test_artifact_vulnerability_policy(severity, fixed, blocks):
     report = {
         "Results": [
@@ -163,20 +157,10 @@ def test_artifact_vulnerability_policy(severity, fixed, blocks):
     }
     errors, deferred = security.policy(report, {}, date(2026, 11, 29))
     assert bool(errors) is blocks
-    assert deferred == []
-
-
-def test_unfixed_high_is_reported_without_an_exception():
-    report = {"Results": [{"Target": "runtime", "Vulnerabilities": [{"Severity": "HIGH", "VulnerabilityID": "CVE-test"}]}]}
-    errors, deferred = security.policy(report, {}, date(2026, 12, 2))
-    assert errors == []
-    assert deferred[0]["accepted"] is False
-
-
-def test_unsupported_os_and_detected_secrets_block_scans():
-    report = {"Metadata": {"OS": {"EOSL": True}}, "Results": [{"Secrets": [{"RuleID": "test"}]}]}
-    errors, _ = security.policy(report, {}, date(2026, 12, 2))
-    assert len(errors) == 2
+    if severity == "HIGH" and not fixed:
+        assert deferred[0]["accepted"] is False
+    else:
+        assert deferred == []
 
 
 @pytest.fixture
@@ -261,7 +245,8 @@ def test_image_exceptions_require_the_approved_scope_and_immutable_inputs(tmp_pa
         security.load_vulnerability_exceptions(path)
 
 
-def test_image_acceptance_cannot_waive_os_support_or_secrets(tmp_path, exception_policy):
+@pytest.mark.parametrize("accepted", [False, True])
+def test_image_acceptance_cannot_waive_os_support_or_secrets(tmp_path, exception_policy, accepted):
     path = tmp_path / "exceptions.json"
     security.write_json(path, exception_policy)
     exceptions = security.load_vulnerability_exceptions(path)
@@ -270,10 +255,10 @@ def test_image_acceptance_cannot_waive_os_support_or_secrets(tmp_path, exception
         "Results": [{"Secrets": [{"RuleID": "test"}], "Vulnerabilities": [{"Severity": "CRITICAL"}]}],
     }
     errors, deferred = security.policy(
-        report, exceptions, date(2026, 12, 2), scope="build-ui.tar", build_inputs=exception_policy["exceptions"][0]
+        report, exceptions if accepted else {}, date(2026, 12, 2), scope="build-ui.tar", build_inputs=exception_policy["exceptions"][0]
     )
-    assert len(errors) == 2
-    assert deferred[0]["accepted"] is True
+    assert len(errors) == (2 if accepted else 3)
+    assert bool(deferred) is accepted
 
 
 def test_image_acceptance_is_retained_and_rechecked_during_publication(tmp_path, monkeypatch, exception_policy):

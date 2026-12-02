@@ -15,31 +15,62 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  qualify:
+  select_release_checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 100
     permissions:
       contents: read
       actions: read
+    outputs:
+      run_full_ci: ${{ steps.select.outputs.run_full_ci }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require full CI for the release commit
+      - name: Reuse or wait for full CI
+        id: select
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           COMMIT: ${{ github.sha }}
-        run: python3 -m scripts.release qualify --repository "$REPOSITORY" --commit "$COMMIT"
+        run: |
+          python3 scripts/release_checks.py --repository "$REPOSITORY" --commit "$COMMIT" \
+            --run-id "$GITHUB_RUN_ID" --summary "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
+
+  full_tests:
+    needs: select_release_checks
+    if: needs.select_release_checks.outputs.run_full_ci == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  verify_release_commit:
+    needs: [select_release_checks, full_tests]
+    if: >-
+      always() && needs.select_release_checks.result == 'success' &&
+      ((needs.select_release_checks.outputs.run_full_ci == 'true' && needs.full_tests.result == 'success') ||
+       (needs.select_release_checks.outputs.run_full_ci == 'false' && needs.full_tests.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Recheck default-branch protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: python3 scripts/release_checks.py --repository "$REPOSITORY" --commit "$COMMIT" --check-protection
 
   candidate:
-    needs: qualify
+    needs: verify_release_commit
+    if: ${{ !cancelled() && needs.verify_release_commit.result == 'success' }}
     uses: ./.github/workflows/candidate.yml
     with:
       version: ${{ github.ref_name }}
 
   publish:
-    needs: candidate
+    needs: [verify_release_commit, candidate]
+    if: ${{ !cancelled() && needs.verify_release_commit.result == 'success' && needs.candidate.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -79,6 +110,7 @@ jobs:
 
   documentation:
     needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

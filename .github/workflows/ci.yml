@@ -5,11 +5,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -29,7 +30,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.sha }}
         run: |
-          if [[ "$EVENT" == workflow_dispatch ]]; then
+          if [[ "$EVENT" == workflow_dispatch || "$GITHUB_REF" == refs/tags/* ]]; then
             python3 scripts/ci-checks.py >> "$GITHUB_OUTPUT"
           else
             python3 scripts/ci-checks.py --base "$BASE" --head "$HEAD" >> "$GITHUB_OUTPUT"
@@ -48,17 +49,6 @@ jobs:
           PRE_COMMIT_HOME: ${{ runner.temp }}/pre-commit
           KUBECONFIG: ${{ runner.temp }}/no-cluster-config
 
-  runtime:
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: make ci-setup check-runtime
-
   candidate:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
@@ -67,7 +57,7 @@ jobs:
       version: 0.0.0.dev0+${{ github.sha }}
 
   required_checks:
-    needs: [changes, documentation, runtime, candidate]
+    needs: [changes, documentation, candidate]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -80,9 +70,12 @@ jobs:
           python3 - <<'PY'
           import json, os
           needs = json.loads(os.environ['RESULTS'])
+          assert set(needs) == {'changes', 'documentation', 'candidate'}
           assert needs['changes']['result'] == 'success'
           assert needs['documentation']['result'] == 'success'
-          docs = needs['changes']['outputs'].get('docs_only') == 'true'
+          selection = needs['changes']['outputs'].get('docs_only')
+          assert selection in {'true', 'false'}
+          docs = selection == 'true'
           expected = 'skipped' if docs else 'success'
-          assert all(needs[name]['result'] == expected for name in ('runtime', 'candidate'))
+          assert needs['candidate']['result'] == expected
           PY

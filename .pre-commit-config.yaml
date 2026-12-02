@@ -72,7 +72,7 @@ repos:
         always_run: true
         pass_filenames: false
       - id: oss-style
-        name: OSS style
+        name: Documentation inputs and dependency pins
         entry: uv run --locked python -m scripts.check_style
         language: system
         always_run: true

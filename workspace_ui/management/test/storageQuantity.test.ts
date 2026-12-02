@@ -7,15 +7,12 @@ import { formatStorageQuantity, sumStorageQuantities } from '../src/services/sto
 test('formats mixed binary storage totals in the largest readable unit', () => {
   assert.equal(formatStorageQuantity('46387Mi', 'en-US'), '45.3Gi')
   assert.equal(formatStorageQuantity('46387Mi', 'de-AT'), '45,3Gi')
+  assert.equal(formatStorageQuantity('100Gi', 'en-US'), '100Gi')
 })
 
 test('keeps quantities below one GiB in MiB and preserves invalid values', () => {
   assert.equal(formatStorageQuantity('512Mi', 'en-US'), '512Mi')
   assert.equal(formatStorageQuantity('unavailable', 'en-US'), 'unavailable')
-})
-
-test('keeps whole storage values compact', () => {
-  assert.equal(formatStorageQuantity('100Gi', 'en-US'), '100Gi')
 })
 
 test('sums persistent storage with different units', () => {

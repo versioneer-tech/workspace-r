@@ -9,35 +9,7 @@ import yaml
 from scripts import check_docs, check_style
 
 
-@pytest.fixture
-def readme_root(tmp_path):
-    (tmp_path / "README.md").write_text((check_style.ROOT / "README.md").read_text())
-    (tmp_path / "images").mkdir()
-    (tmp_path / "images/versioneer-logo.png").touch()
-    return tmp_path
-
-
-def test_readme_allows_artifact_labels_optional_release_and_logo_formatting(readme_root):
-    path = readme_root / "README.md"
-    text = path.read_text().replace("[![Image version]", "[![Container release]")
-    text = text.replace(
-        'src="images/versioneer-logo.png" height="48" alt="Versioneer logo" /',
-        "alt='Project logo' height='48' src='images/versioneer-logo.png'",
-    ).replace("## Origins\n", "## Thanks\n")
-    path.write_text(text)
-    assert check_style.readme_checks(readme_root) == []
-    path.write_text("\n".join(line for line in text.splitlines() if not line.startswith("[![Container release]")))
-    assert check_style.readme_checks(readme_root) == []
-
-
-@pytest.mark.parametrize("before, after", [('height="48"', 'height="24"'), ("## Security", "## Extra"), ("](LICENSE)", "](missing)")])
-def test_readme_rejects_broken_structure(readme_root, before, after):
-    path = readme_root / "README.md"
-    path.write_text(path.read_text().replace(before, after))
-    assert check_style.readme_checks(readme_root)
-
-
-@pytest.mark.parametrize("setting", ["strict", "anchors", "unrecognized_links"])
+@pytest.mark.parametrize("setting", ["strict", "not_found", "anchors", "unrecognized_links"])
 def test_site_rejects_weakened_validation(tmp_path, setting):
     site = yaml.safe_load((check_style.ROOT / "mkdocs.yml").read_text())
     if setting == "strict":
