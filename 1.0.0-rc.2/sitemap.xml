@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+    <url>
+         <loc>https://workspace-r.versioneer.at/1.0.0-rc.2/</loc>
+         <lastmod>2026-12-02</lastmod>
+    </url>
+    <url>
+         <loc>https://workspace-r.versioneer.at/1.0.0-rc.2/api/</loc>
+         <lastmod>2026-12-02</lastmod>
+    </url>
+    <url>
+         <loc>https://workspace-r.versioneer.at/1.0.0-rc.2/architecture/</loc>
+         <lastmod>2026-12-02</lastmod>
+    </url>
+    <url>
+         <loc>https://workspace-r.versioneer.at/1.0.0-rc.2/operations/</loc>
+         <lastmod>2026-12-02</lastmod>
+    </url>
+    <url>
+         <loc>https://workspace-r.versioneer.at/1.0.0-rc.2/permissions/</loc>
+         <lastmod>2026-12-02</lastmod>
+    </url>
+    <url>
+         <loc>https://workspace-r.versioneer.at/1.0.0-rc.2/workspace-management/</loc>
+         <lastmod>2026-12-02</lastmod>
+    </url>
+    <url>
+         <loc>https://workspace-r.versioneer.at/1.0.0-rc.2/workspace-tokens/</loc>
+         <lastmod>2026-12-02</lastmod>
+    </url>
+</urlset>
