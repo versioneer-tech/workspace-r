@@ -388,7 +388,18 @@ def test_s3_export_stale_or_invalid_status_does_not_return_credentials(client, p
     proxy_workspace.read_secret.assert_not_called()
 
 
-@pytest.mark.parametrize("change", [{"exp": 1}, {"iss": "https://wrong.example.org"}, {"aud": ["workspace-api"]}, {"sub": ""}])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"exp": 1},
+        {"exp": 4102444800.5},
+        {"iss": "https://wrong.example.org"},
+        {"aud": ["workspace-api"]},
+        {"sub": ""},
+        {"sub": " "},
+        {"sub": 42},
+    ],
+)
 def test_proxy_requires_valid_workspace_keycloak_token(client, proxy_workspace, change):
     response = client.get("/workspaces/ws-alice", headers=proxy_workspace.headers({**proxy_workspace.claims, **change}))
     assert response.status_code == 401

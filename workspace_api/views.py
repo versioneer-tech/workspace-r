@@ -1301,7 +1301,8 @@ def _verified_workspace_claims(token: str, client: OAuth2Connection, keys: dict[
         claims.validate_exp(now, leeway=0)
         claims.validate_nbf(now, leeway=0)
     except (JoseError, ValueError, TypeError, KeyError) as error:
-        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "token_validation_failed"}) from error
+        logger.warning("Workspace token validation failed: %s", type(error).__name__)
+        raise HTTPException(status_code=HTTPStatus.UNAUTHORIZED, detail={"error": "token_validation_failed"}) from error
     if (
         not isinstance(claims.get("sub"), str)
         or not claims["sub"].strip()
@@ -1309,7 +1310,7 @@ def _verified_workspace_claims(token: str, client: OAuth2Connection, keys: dict[
         or isinstance(claims["exp"], bool)
         or claims["exp"] <= now
     ):
-        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "token_validation_failed"})
+        raise HTTPException(status_code=HTTPStatus.UNAUTHORIZED, detail={"error": "token_validation_failed"})
     return dict(claims)
 
 
