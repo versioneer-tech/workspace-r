@@ -391,8 +391,26 @@ def test_s3_export_stale_or_invalid_status_does_not_return_credentials(client, p
 @pytest.mark.parametrize("change", [{"exp": 1}, {"iss": "https://wrong.example.org"}, {"aud": ["workspace-api"]}, {"sub": ""}])
 def test_proxy_requires_valid_workspace_keycloak_token(client, proxy_workspace, change):
     response = client.get("/workspaces/ws-alice", headers=proxy_workspace.headers({**proxy_workspace.claims, **change}))
-    assert response.status_code in (401, 502)
+    assert response.status_code == 401
     proxy_workspace.read_secret.assert_not_called()
+    proxy_workspace.mint.assert_not_called()
+
+
+def test_invalid_export_signature_reports_authentication_failure_without_logging_token(client, proxy_workspace, caplog):
+    proxy_workspace.claims["resource_access"]["ws-alice"]["roles"].append("ws_access")
+    token = proxy_workspace.headers()["Authorization"].removeprefix("Bearer ")
+    header, payload, _signature = token.split(".")
+    invalid_token = f"{header}.{payload}." + base64.urlsafe_b64encode(bytes(256)).decode().rstrip("=")
+    request_headers = {"Authorization": f"Bearer {invalid_token}"}
+
+    metadata = client.get("/workspaces/ws-alice?resolve_connections=none", headers=request_headers)
+    assert metadata.status_code == 200
+    response = client.get("/workspaces/ws-alice?resolve_connections=*&resolve_oauth2=*", headers=request_headers)
+    assert response.status_code == 401
+    assert response.json() == {"detail": {"error": "token_validation_failed"}}
+    assert "BadSignatureError" in caplog.text
+    assert invalid_token not in caplog.text
+    assert "private-client-value" not in caplog.text
     proxy_workspace.mint.assert_not_called()
 
 
@@ -550,7 +568,7 @@ def test_combined_profile_token_resolves_only_selected_vcluster_and_export(clien
     proxy_workspace.read_secret.assert_called_once_with("ws-alice.vclusters.vc0.demo.connection", "workspace")
 
 
-@pytest.mark.parametrize("claim, offset, status", [("iat", 2, 200), ("iat", 15, 502), ("nbf", 2, 502), ("exp", -1, 502)])
+@pytest.mark.parametrize("claim, offset, status", [("iat", 2, 200), ("iat", 15, 401), ("nbf", 2, 401), ("exp", -1, 401)])
 def test_export_token_clock_tolerance_keeps_expiry_and_not_before_strict(client, proxy_workspace, claim, offset, status):
     proxy_workspace.claims[claim] = int(datetime.now(UTC).timestamp()) + offset
     response = client.get("/workspaces/ws-alice?resolve_connections=s3-export:project-a", headers=proxy_workspace.headers())

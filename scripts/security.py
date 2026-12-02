@@ -380,7 +380,8 @@ def scan(candidate: Path, reports: Path) -> None:
         summary["files"] = {path.name: checksum(path) for path in reports.iterdir() if path.is_file() and path.name != "scan-summary.json"}
         write_json(reports / "scan-summary.json", summary)
     if not summary["passed"]:
-        message = "Candidate security policy failed; see scan-summary.json"
+        failures = "\n".join(f"- {error}" for error in summary["errors"])
+        message = f"Candidate security policy failed:\n{failures}\nSee {reports / 'scan-summary.json'}"
         raise ValueError(message)
 
 

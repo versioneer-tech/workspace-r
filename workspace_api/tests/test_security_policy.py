@@ -187,6 +187,22 @@ def test_unsupported_os_and_detected_secrets_block_scans():
     assert len(errors) == 2
 
 
+def test_scan_failure_reports_the_cause_and_preserves_the_failed_record(tmp_path, monkeypatch):
+    def reject_candidate(_candidate) -> None:
+        message = "Candidate checksum does not match: workspace-r.tar"
+        raise ValueError(message)
+
+    monkeypatch.setattr(security, "verify", reject_candidate)
+    monkeypatch.setattr(security, "tool_versions", lambda *_args: None)
+    reports = tmp_path / "reports"
+    with pytest.raises(ValueError, match=r"Candidate checksum does not match: workspace-r\.tar") as error:
+        security.scan(tmp_path / "candidate", reports)
+    assert str(reports / "scan-summary.json") in str(error.value)
+    summary = json.loads((reports / "scan-summary.json").read_text())
+    assert summary["passed"] is False
+    assert summary["errors"] == ["Candidate checksum does not match: workspace-r.tar"]
+
+
 @pytest.mark.parametrize("name", ["image", "build-image-0", "source"])
 def test_only_source_inventories_can_omit_the_operating_system(name):
     report = {"Results": [{"Packages": [{"Name": "package"}]}]}
