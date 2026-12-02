@@ -179,7 +179,9 @@ def inventory(report: dict[str, Any], name: str) -> None:
 
 def verify_reports(candidate: Path, reports: Path, manifest: dict[str, Any]) -> None:
     summary = json.loads((reports / "scan-summary.json").read_text())
-    names = ["image", "source", *(f"build-image-{index}" for index in range(len(manifest["build_images"])))]
+    scopes = {"image": "runtime", "source": "source"}
+    scopes.update({f"build-image-{index}": archive for index, archive in enumerate(manifest["build_images"])})
+    names = list(scopes)
     required = {"tool-versions.json", "npm-audit.json", "vulnerability-exceptions.json", "external-components.json"}
     required.update(name + suffix for name in names for suffix in (".json", ".cdx.json"))
     if (
@@ -193,23 +195,25 @@ def verify_reports(candidate: Path, reports: Path, manifest: dict[str, Any]) -> 
         if Path(name).name != name or checksum(reports / name) != expected:
             message = "Scan report checksum does not match"
             raise ValueError(message)
-    exceptions = json.loads((ROOT / "scripts/vulnerability-exceptions.json").read_text())
-    if exceptions != json.loads((reports / "vulnerability-exceptions.json").read_text()):
+    exception_path = ROOT / "scripts/vulnerability-exceptions.json"
+    if checksum(exception_path) != checksum(reports / "vulnerability-exceptions.json"):
         message = "Vulnerability acceptances changed; scan the candidate again"
         raise ValueError(message)
+    exceptions = load_vulnerability_exceptions()
     errors = []
-    for name in names:
-        report = json.loads((reports / f"{name}.json").read_text())
-        inventory(report, name)
-        sbom = json.loads((reports / f"{name}.cdx.json").read_text())
-        if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("components"):
-            message = "Missing SBOM component inventory"
-            raise ValueError(message)
-        findings, _ = policy(report, exceptions, datetime.now(UTC).date())
-        errors.extend(findings)
     with tempfile.TemporaryDirectory(prefix="workspace-r-verify-") as temporary:
         source = Path(temporary)
         unpack(candidate / "source.tar.gz", source)
+        build_inputs = ui_build_inputs(source) if exceptions else {}
+        for name in names:
+            report = json.loads((reports / f"{name}.json").read_text())
+            inventory(report, name)
+            sbom = json.loads((reports / f"{name}.cdx.json").read_text())
+            if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("components"):
+                message = "Missing SBOM component inventory"
+                raise ValueError(message)
+            findings, _ = policy(report, exceptions, datetime.now(UTC).date(), scope=scopes[name], build_inputs=build_inputs)
+            errors.extend(findings)
         audits = json.loads((reports / "npm-audit.json").read_text())
         findings, _ = policy({"Results": audit_findings(source, audits)}, exceptions, datetime.now(UTC).date())
         errors.extend(findings)
@@ -218,9 +222,65 @@ def verify_reports(candidate: Path, reports: Path, manifest: dict[str, Any]) -> 
         raise ValueError(message)
 
 
-def policy(report: dict[str, Any], exceptions: list[dict[str, Any]], today: date) -> tuple[list[str], list[dict[str, Any]]]:
+def load_vulnerability_exceptions(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    data = json.loads((path or ROOT / "scripts/vulnerability-exceptions.json").read_text())
+    if not isinstance(data, dict) or data.get("schema") != 3 or not isinstance(data.get("exceptions"), list):
+        message = "Invalid vulnerability exception policy"
+        raise ValueError(message)
+    fields = ("owner", "reason", "mitigation", "tracking", "accepted_on", "expires_on")
+    if any(not isinstance(data.get(key), str) or not data[key].strip() for key in fields):
+        message = "Incomplete vulnerability exception assessment"
+        raise ValueError(message)
+    if date.fromisoformat(data["accepted_on"]) >= date.fromisoformat(data["expires_on"]):
+        message = "Invalid vulnerability exception review period"
+        raise ValueError(message)
+    exceptions = {}
+    for entry in data["exceptions"]:
+        if (
+            not isinstance(entry, dict)
+            or entry.get("scope") != "build-ui.tar"
+            or entry["scope"] in exceptions
+            or not isinstance(entry.get("image"), str)
+            or not re.fullmatch(r"node:[^@\s]+@sha256:[0-9a-f]{64}", entry["image"])
+            or any(
+                not isinstance(entry.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", entry[key])
+                for key in ("npm_sha256", "lockfile_sha256")
+            )
+        ):
+            message = "UI build exceptions require unique scope and pinned inputs"
+            raise ValueError(message)
+        exceptions[entry["scope"]] = {**entry, **{key: data[key] for key in fields}}
+    return exceptions
+
+
+def ui_build_inputs(source: Path) -> dict[str, str]:
+    dockerfile = (source / "Dockerfile").read_text()
+    image = re.search(r"^FROM (node:\S+@sha256:[0-9a-f]{64}) AS ui-deps$", dockerfile, re.MULTILINE)
+    npm = re.search(r"^ADD --checksum=sha256:([0-9a-f]{64}) https://registry\.npmjs\.org/npm/\S+ /tmp/npm\.tgz$", dockerfile, re.MULTILINE)
+    if image is None or npm is None:
+        message = "Missing pinned UI build inputs"
+        raise ValueError(message)
+    return {"image": image[1], "npm_sha256": npm[1], "lockfile_sha256": checksum(source / "workspace_ui/management/package-lock.json")}
+
+
+def policy(
+    report: dict[str, Any],
+    exceptions: dict[str, dict[str, Any]],
+    today: date,
+    *,
+    scope: str = "",
+    build_inputs: dict[str, str] | None = None,
+) -> tuple[list[str], list[dict[str, Any]]]:
     errors: list[str] = []
     deferred: list[dict[str, Any]] = []
+    acceptance = exceptions.get(scope, {}) if scope == "build-ui.tar" else {}
+    inputs = build_inputs or {}
+    active = bool(
+        acceptance
+        and date.fromisoformat(acceptance["accepted_on"]) <= today < date.fromisoformat(acceptance["expires_on"])
+        and inputs
+        and all(acceptance[key] == inputs.get(key) for key in ("image", "npm_sha256", "lockfile_sha256"))
+    )
     if report.get("Metadata", {}).get("OS", {}).get("EOSL"):
         errors.append("Runtime OS is unsupported")
     for result in report.get("Results", []):
@@ -230,16 +290,22 @@ def policy(report: dict[str, Any], exceptions: list[dict[str, Any]], today: date
             severity = item.get("Severity")
             identity = {key: item.get(key, "") for key in ("VulnerabilityID", "PkgName", "InstalledVersion")}
             identity["Target"] = result.get("Target", "")
-            if severity == "CRITICAL" or (severity == "HIGH" and item.get("FixedVersion")):
-                errors.append(str(identity))
-            elif severity == "HIGH":
-                accepted = any(
-                    all(exception.get(key) == value for key, value in identity.items())
-                    and all(exception.get(key) for key in ("owner", "reason", "mitigation", "review_date"))
-                    and date.fromisoformat(exception["review_date"]) >= today
-                    for exception in exceptions
-                )
-                deferred.append({**identity, "accepted": accepted})
+            identity["PkgPath"] = item.get("PkgPath", "")
+            fix_available = bool(item.get("FixedVersion"))
+            if severity in {"CRITICAL", "HIGH"}:
+                if (severity == "CRITICAL" or fix_available) and not active:
+                    errors.append(str(identity))
+                else:
+                    deferred.append(
+                        {
+                            **identity,
+                            "scope": scope,
+                            "severity": severity,
+                            "accepted": active,
+                            "fix_available": fix_available,
+                            **({"exception": acceptance} if active else {}),
+                        }
+                    )
     return errors, deferred
 
 
@@ -255,7 +321,7 @@ def tool_versions(reports: Path, cache: Path) -> None:
     )
 
 
-def audit_sources(source: Path, reports: Path, exceptions: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
+def audit_sources(source: Path, reports: Path, exceptions: dict[str, dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
     audits = {}
     for directory in ("workspace_ui/management", "scripts/external"):
         result = subprocess.run(
@@ -295,7 +361,7 @@ def audit_findings(source: Path, audits: dict[str, Any]) -> list[dict[str, Any]]
 
 def scan(candidate: Path, reports: Path) -> None:
     reports.mkdir(parents=True, exist_ok=True)
-    summary: dict[str, Any] = {"passed": False, "errors": [], "files": {}, "unfixed_high": []}
+    summary: dict[str, Any] = {"passed": False, "errors": [], "files": {}, "unfixed_high": [], "accepted": []}
     cache = ROOT / "build/trivy-cache"
     try:
         manifest = verify(candidate)
@@ -311,17 +377,20 @@ def scan(candidate: Path, reports: Path) -> None:
         with tempfile.TemporaryDirectory(prefix="workspace-r-scan-") as temporary:
             source = Path(temporary)
             unpack(candidate / "source.tar.gz", source)
-            exceptions = json.loads((ROOT / "scripts/vulnerability-exceptions.json").read_text())
-            write_json(reports / "vulnerability-exceptions.json", exceptions)
+            exception_path = ROOT / "scripts/vulnerability-exceptions.json"
+            exceptions = load_vulnerability_exceptions()
+            build_inputs = ui_build_inputs(source) if exceptions else {}
+            shutil.copyfile(exception_path, reports / "vulnerability-exceptions.json")
             write_json(reports / "external-components.json", json.loads((source / "scripts/external/components.json").read_text()))
             targets = [
-                ("image", ["image", "--input", candidate / "workspace-r.tar"]),
-                ("source", ["fs", "--include-dev-deps", source]),
+                ("image", "runtime", ["image", "--input", candidate / "workspace-r.tar"]),
+                ("source", "source", ["fs", "--include-dev-deps", source]),
             ]
             targets.extend(
-                (f"build-image-{index}", ["image", "--input", candidate / name]) for index, name in enumerate(manifest["build_images"])
+                (f"build-image-{index}", name, ["image", "--input", candidate / name])
+                for index, name in enumerate(manifest["build_images"])
             )
-            for name, arguments in targets:
+            for name, scope, arguments in targets:
                 run(
                     [
                         tool("trivy"),
@@ -362,9 +431,10 @@ def scan(candidate: Path, reports: Path) -> None:
                         reports / f"{name}.json",
                     ]
                 )
-                errors, deferred = policy(report, exceptions, datetime.now(UTC).date())
+                errors, deferred = policy(report, exceptions, datetime.now(UTC).date(), scope=scope, build_inputs=build_inputs)
                 summary["errors"].extend(errors)
-                summary["unfixed_high"].extend(deferred)
+                summary["unfixed_high"].extend(item for item in deferred if item["severity"] == "HIGH" and not item["fix_available"])
+                summary["accepted"].extend(item for item in deferred if item["accepted"])
             errors, deferred = audit_sources(source, reports, exceptions)
             summary["errors"].extend(errors)
             summary["unfixed_high"].extend(deferred)

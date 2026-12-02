@@ -176,17 +176,30 @@ definitions alone do not establish enforcement.
 
 Keep findings at every severity. Fail a scan for any of these conditions:
 
-- A CRITICAL finding, or a HIGH finding with an available fix.
+- A CRITICAL finding, or a HIGH finding with a fix, unless an active build-image exception applies.
 - An unsupported runtime operating system.
 - A scanner error, missing inventory, or missing report.
 
-Report unfixed HIGH findings separately; they do not fail the scan. Record
-acceptance with an owner, reason, mitigation, and review date in
-[`scripts/vulnerability-exceptions.json`](scripts/vulnerability-exceptions.json).
-Match the report's `Target`, `VulnerabilityID`, `PkgName`, and `InstalledVersion`.
-Use `YYYY-MM-DD` for `review_date`. Incomplete or expired entries do not count
-as acceptance. Exceptions cannot waive the blocking conditions above.
+Report unfixed HIGH findings separately; they do not fail the scan.
 Maintainers must assess and own blocking daily results.
+
+### Temporary vulnerability exceptions
+
+The [exception policy](scripts/vulnerability-exceptions.json) records one owner,
+reason, mitigation, tracking link, and acceptance period. Dates use `YYYY-MM-DD`;
+the start date is included and the expiry date is excluded.
+
+The UI build exception covers blocking vulnerability findings, including new
+CRITICAL findings, while its pinned Node image, npm archive checksum, and
+frontend lockfile checksum match. Rebuilds can change the output image digest.
+Scan and publication checks compare these inputs from the saved candidate source.
+Other images, source/native audit findings, secrets, unsupported operating
+systems, scanner errors, and missing reports or inventories retain their gates.
+
+Findings stay in raw reports; the summary's `accepted` list records accepted
+findings and their assessment. Publication checks the policy checksum and applies
+the current date and policy again. Policy changes require another scan. Review
+exceptions before renewal; acceptance does not repair vulnerable packages.
 
 ### Coverage and retained files
 
