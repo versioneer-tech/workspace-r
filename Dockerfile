@@ -18,22 +18,22 @@ WORKDIR /api
 COPY pyproject.toml uv.lock README.md ./
 
 FROM api-base AS api-deps
-RUN uv sync --locked --no-dev --extra prod --no-install-project --no-cache
+RUN uv sync --locked --no-default-groups --extra prod --no-install-project --no-cache
 
 FROM api-deps AS api-builder
 COPY workspace_api/ ./workspace_api
 ARG VERSION
 RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_WORKSPACE_R="$VERSION" \
-    uv sync --locked --no-dev --extra prod --no-editable --no-cache
+    uv sync --locked --no-default-groups --extra prod --no-editable --no-cache
 
 FROM api-base AS api-test-deps
-RUN uv sync --locked --extra dev --extra prod --no-install-project --no-cache
+RUN uv sync --locked --extra prod --no-install-project --no-cache
 
 FROM api-test-deps AS api-test
 COPY . .
 ARG VERSION
 RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_WORKSPACE_R="$VERSION" \
-    uv sync --locked --extra dev --extra prod --no-editable --no-cache \
+    uv sync --locked --extra prod --no-editable --no-cache \
  && KUBECONFIG=/tmp/no-cluster-config uv run --no-sync pytest workspace_api/tests
 
 FROM node:22.23.5-alpine3.23@sha256:6868d4695b947ee120bffaa463fecd68cde370d7bfec92955e7c8ac576b4f475 AS ui-deps

@@ -62,7 +62,7 @@ function downloadName(connection: Connection): string {
 }
 
 function unavailableMessage(connection: Connection): string {
-  if (connection.resolution_error === 'oauth2_server_only') return 'OAuth2 client secrets remain on the server.'
+  if (connection.resolution_error === 'oauth2_server_only') return 'Workspace members can read client credentials through the OAuth2 section.'
   if (connection.resolution_error === 'profile_not_permitted') return 'This access profile is not granted to you.'
   if (connection.resolution_error === 's3_proxy_unavailable') return 'The S3 proxy is not available.'
   if (connection.resolution_error === 's3_export_not_permitted') return 'This S3 export is not granted to you.'

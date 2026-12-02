@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 
 
 def documentation_only(paths: list[str]) -> bool:
+    # Build inputs such as mkdocs.yml can load plugins and hooks during release.
     return bool(paths) and all(
         (
             path.startswith("docs/")

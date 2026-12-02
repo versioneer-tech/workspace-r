@@ -86,6 +86,14 @@
             <q-item-section>
               <q-item-label>{{ client.name }}</q-item-label>
               <q-item-label caption>{{ client.issuer_url }}</q-item-label>
+              <template v-if="userStore.canViewOAuth2Credentials">
+                <q-expansion-item v-if="client.credentials" label="Credentials" dense>
+                  <CredentialValues :credentials="client.credentials" :download-name="client.name" />
+                </q-expansion-item>
+                <q-item-label v-else caption>
+                  {{ !client.ready ? 'Client is still being prepared.' : client.resolution_error ? 'Client secret is not available. Reload the page to try again.' : 'Client secret is not loaded.' }}
+                </q-item-label>
+              </template>
             </q-item-section>
           </q-item>
         </q-list>
@@ -105,6 +113,7 @@ import type { Workspace } from '@/models/models'
 import ConnectionList from '@/components/ConnectionList.vue'
 import BucketCard from '@/components/BucketCard.vue'
 import StoreCard from '@/components/StoreCard.vue'
+import CredentialValues from '@/components/CredentialValues.vue'
 import { otherConnections } from '@/services/dashboardConnections'
 import { useUserStore } from '@/stores/userStore'
 

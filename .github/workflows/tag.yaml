@@ -76,3 +76,23 @@ jobs:
         run: |
           python3 -m scripts.release publish --repository "$REPOSITORY" --tag "$VERSION" \
             --commit "$SOURCE_COMMIT" --candidate-id "$CANDIDATE_ID" --reports-id "$REPORTS_ID"
+
+  documentation:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - run: make ci-setup check-docs
+      - name: Publish versioned documentation
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          git config user.name 'Versioneer releases'
+          git config user.email 'oss@versioneer.at'
+          build/tools/uv run --locked python -m scripts.publish_docs --tag "$VERSION"

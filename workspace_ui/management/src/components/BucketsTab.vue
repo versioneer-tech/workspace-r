@@ -4,13 +4,12 @@
     <div class="text-body1 q-mb-sm">Own Buckets</div>
     <q-space/>
     <q-btn
-      ref="btnAddBucket"
       color="primary"
       flat
       no-caps
       class="q-mt-sm q-mb-lg"
-      @click="addBucket"
-      :disable="!canManageBuckets"
+      @click="openBucketDialog"
+      :disable="!canManageBuckets || saving"
     >
       <q-icon name="add" class="q-mr-sm"/>
       Add Bucket
@@ -18,46 +17,23 @@
   </div>
 
   <q-table
-    ref="bucketTable"
     class="my-sticky-header-table"
     style="max-height: calc(350px)"
     :rows="myBuckets"
     :columns="bucketsColumns"
-    row-key="id"
+    row-key="bucket"
     flat
     bordered
     :pagination="bucketInitialPagination"
     :rows-per-page-options="[0]"
   >
 
-    <template v-slot:body-cell-bucket="props">
-      <q-td :props="props">
-        <q-input
-          ref="newBucket"
-          v-if="props.row.isNew"
-          v-model="props.row.bucket"
-          outlined
-          dense
-          hide-bottom-space
-          placeholder="Bucket name"
-          maxlength="30"
-          :rules="[val => resourceNameError(val) || true,
-            val => val.length >= 3 || 'Use at least 3 characters',
-            val => !myBuckets.some(bucket => bucket !== props.row && bucket.bucket === val) || 'Bucket name must be unique.']"
-        >
-        </q-input>
-        <span v-else>
-          {{ props.row.bucket }}
-        </span>
-      </q-td>
-    </template>
-
     <template v-slot:body-cell-discoverable="props">
       <q-td :props="props" class="text-center">
         <q-toggle
           v-model="props.row.discoverable"
           dense
-          :disable="!props.row.isNew || !canManageBuckets"
+          disable
         />
       </q-td>
     </template>
@@ -81,7 +57,7 @@
             flat
             round
             icon="playlist_add"
-            :disable="!canManageBuckets"
+            :disable="!canManageBuckets || saving"
             @click="openLifecycleDialog(props.row)"
           >
             <q-tooltip>Lifecycle rules</q-tooltip>
@@ -90,17 +66,26 @@
       </q-td>
     </template>
 
-    <template v-slot:body-cell-actions="props">
-      <q-td :props="props">
-        <q-btn v-if="props.row.isNew" dense flat icon="delete" color="negative" @click="deleteBucket(props.row)">
-          <q-tooltip>Delete bucket</q-tooltip>
-        </q-btn>
-      </q-td>
-    </template>
-
   </q-table>
 
-  <q-btn color="primary" no-caps label="Save" @click="createBuckets" style="margin-top: 5px" :disable="!canManageBuckets || !hasChanged" />
+  <q-btn color="primary" no-caps label="Save" @click="createBuckets()" style="margin-top: 5px" :loading="saving" :disable="!canManageBuckets || !hasChanged" />
+
+  <q-dialog v-model="bucketDialogOpen" :persistent="saving">
+    <q-card style="width: 480px; max-width: 95vw">
+      <q-form @submit="createBuckets({ bucket: bucketName, discoverable, lifecycle_rules: [], requests: 0, grants: 0, isNew: true })">
+        <q-card-section class="text-h6">Add Bucket</q-card-section>
+        <q-card-section class="q-gutter-md">
+          <q-input v-model="bucketName" label="Name" outlined dense autofocus maxlength="30" :disable="saving"
+            :rules="[value => bucketNameError(value) || true]" />
+          <q-toggle v-model="discoverable" label="Discoverable" :disable="saving" />
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat no-caps label="Cancel" v-close-popup :disable="saving" />
+          <q-btn type="submit" color="primary" no-caps label="Add Bucket" :loading="saving" :disable="!canManageBuckets" />
+        </q-card-actions>
+      </q-form>
+    </q-card>
+  </q-dialog>
 
   <q-dialog v-model="lifecycleDialogOpen">
     <q-card class="lifecycle-dialog">
@@ -200,7 +185,7 @@
   </div>
   <q-table
     class="my-sticky-header-table"
-    :style="linkedBucketStyle"
+    style="height: calc(100vh - 500px); min-height: 200px"
     :rows="myLinkedBuckets"
     :columns="linkedColumns"
     row-key="id"
@@ -239,9 +224,9 @@ import { apiErrorMessage } from '@/services/apiErrors'
 import { resourceNameError } from '@/services/resourceNames'
 import {computed, ref, watch} from 'vue'
 import type {QTableColumn} from 'quasar'
-import {QTable, useQuasar} from 'quasar'
+import {useQuasar} from 'quasar'
 import type {Bucket, BucketLifecycleRule, BucketNew, BucketUI} from '@/models/models'
-import {formatDate, scrollToAndFocusLastRow} from '@/services/common'
+import {formatDate} from '@/services/common'
 import {sortByBucketNameAsc} from '@/services/sorting'
 import {saveBuckets, saveBucketAccessRequests} from '@/services/api'
 import {useUserStore} from '@/stores/userStore'
@@ -329,10 +314,10 @@ const myLinkedBuckets = computed(() =>
     .sort(sortByBucketNameAsc)
 )
 
-const bucketTable = ref<QTable | null>(null)
-const newBucketsCount = ref(0)
-const btnAddBucket = ref()
-const newBucket = ref()
+const bucketDialogOpen = ref(false)
+const saving = ref(false)
+const bucketName = ref('')
+const discoverable = ref(false)
 
 const bucketsColumns: QTableColumn<BucketUI>[] = [
   {
@@ -370,12 +355,6 @@ const bucketsColumns: QTableColumn<BucketUI>[] = [
     label: 'Status',
     field: (row) => row.isPending ? 'Pending' : '',
     align: 'center'
-  },
-  {
-    name: 'actions',
-    label: 'Actions',
-    field: 'bucket',
-    align: 'center'
   }
 ]
 
@@ -408,13 +387,6 @@ const bucketInitialPagination = {
   page: 0,
   rowsPerPage: 0
 }
-
-const linkedBucketStyle = computed(() => {
-  const top = 55* Math.min(newBucketsCount.value, 5)
-  return {
-    height: `calc(100vh - ${top}px - 500px)`
-  }
-})
 
 const canManageBuckets = computed(() => userStore.canManageBuckets)
 
@@ -517,60 +489,27 @@ function applyLifecycleRules() {
   lifecycleDialogOpen.value = false
 }
 
-function addBucket() {
-  if (!canManageBuckets.value) {
-    return
-  }
-
-  const idxNew = myBuckets.value.findIndex((b) => !b.bucket || b.isNew)
-  if (idxNew < 0) {
-    myBuckets.value.push({
-      bucket: '',
-      discoverable: false,
-      lifecycle_rules: [],
-      requests: 0,
-      grants: 0,
-      isNew: true
-    })
-    newBucketsCount.value++
-  }
-
-  scrollToAndFocusLastRow(bucketTable.value)
+function bucketNameError(value: string): string {
+  return resourceNameError(value) || (value.length < 3 ? 'Use at least 3 characters.' : '')
+    || (myBuckets.value.some(bucket => bucket.bucket === value) ? 'Bucket name must be unique.' : '')
 }
 
-function deleteBucket(row: BucketUI) {
-  if (!canManageBuckets.value) {
-    return
-  }
-
-  const index = myBuckets.value.findIndex(b => b.bucket === row.bucket)
-  if (index !== -1) {
-    myBuckets.value.splice(index, 1)
-    newBucketsCount.value--
-  }
+function openBucketDialog() {
+  if (!canManageBuckets.value || saving.value) return
+  bucketName.value = ''
+  discoverable.value = false
+  bucketDialogOpen.value = true
 }
 
-function createBuckets() {
-  if (!canManageBuckets.value) {
-    return
-  }
-
-  const invalid = myBuckets.value.find(bucket => bucket.isNew && (
-    resourceNameError(bucket.bucket) || bucket.bucket.length < 3
-    || myBuckets.value.some(other => other !== bucket && other.bucket === bucket.bucket)
-  ))
-  if (invalid) {
-    $q.notify({type: 'negative', message: resourceNameError(invalid.bucket) || 'Invalid bucket name.'})
-    return
-  }
-  newBucket.value?.validate?.()
-  if (newBucket.value?.hasError) {
+async function createBuckets(added?: BucketUI) {
+  if (!canManageBuckets.value || saving.value || (added && bucketNameError(added.bucket))) {
     return
   }
 
   const nowIso = new Date().toISOString()
+  const rows = added ? [...myBuckets.value, added] : myBuckets.value
 
-  const buckets: BucketNew[] = myBuckets.value
+  const buckets: BucketNew[] = rows
     .filter(b => !!b.bucket)
     .map(b => {
       const out: BucketNew = {
@@ -584,28 +523,18 @@ function createBuckets() {
       return out
     })
 
-  saveBuckets(props.workspaceName, buckets)
-    .then(() => {
-      myBuckets.value.forEach( (bucket: BucketUI) => {
-        if (bucket.isNew) {
-          bucket.isPending = true
-        }
-        bucket.isNew = false
-      })
-      initialBuckets.value = cloneBuckets(myBuckets.value)
-
-      $q.notify({
-        type: 'positive',
-        message: 'Buckets were successfully submitted!'
-      })
-    })
-    .catch((err) => {
-      const msg = apiErrorMessage(err)
-      $q.notify({
-        type: 'negative',
-        message: `Error creating Buckets: ${msg}`
-      })
-    })
+  saving.value = true
+  try {
+    await saveBuckets(props.workspaceName, buckets)
+    myBuckets.value = rows.map(bucket => ({ ...bucket, isPending: !!(bucket.isPending || bucket.isNew), isNew: false }))
+    initialBuckets.value = cloneBuckets(myBuckets.value)
+    bucketDialogOpen.value = false
+    $q.notify({ type: 'positive', message: 'Buckets submitted.' })
+  } catch (error) {
+    $q.notify({ type: 'negative', message: `Could not save buckets: ${apiErrorMessage(error)}` })
+  } finally {
+    saving.value = false
+  }
 }
 
 function requestBucket(row: Bucket) {

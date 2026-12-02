@@ -1,0 +1,54 @@
+# Copyright 2026, EOX (https://eox.at) and Versioneer (https://versioneer.at)
+# SPDX-License-Identifier: Apache-2.0
+
+site_name: workspace-r
+strict: true
+site_url: https://workspace-r.versioneer.at/
+repo_url: https://github.com/versioneer-tech/workspace-r
+repo_name: versioneer-tech/workspace-r
+copyright: "Copyright &copy; 2026, Versioneer"
+nav:
+  - Home: index.md
+  - How-to guides:
+      - Platform users:
+          - Manage a workspace: workspace-management.md
+          - Human and agent access: workspace-tokens.md
+      - Platform operators:
+          - Operations: operations.md
+  - Reference guides:
+      - API: api.md
+      - Permissions: permissions.md
+      - Architecture: architecture.md
+  - Security: https://github.com/versioneer-tech/workspace-r/blob/main/SECURITY.md
+plugins:
+  - search
+  - mike
+markdown_extensions:
+  - admonition
+  - pymdownx.superfences
+  - toc:
+      permalink: true
+theme:
+  name: material
+  language: en
+  features:
+    - content.code.copy
+    - search.suggest
+    - toc.follow
+  logo: imgs/logo.png
+  favicon: imgs/favicon.ico
+  palette:
+    - scheme: default
+      primary: white
+extra:
+  version:
+    provider: mike
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/versioneer-tech/workspace-r
+    - icon: fontawesome/solid/globe
+      link: https://versioneer.at/
+validation:
+  links:
+    anchors: warn
+    unrecognized_links: warn

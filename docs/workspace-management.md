@@ -1,104 +1,147 @@
 # Manage a workspace
 
-In workspace-r, open `/workspaces` and select a workspace. Use the dashboard to
-find service addresses, copy credentials, and download kubeconfigs. Management tabs depend
-on your role and the installed providers. Ready browser services also appear as links.
-[Permissions](permissions.md) lists the access each role grants.
+Open `/workspaces` and select your workspace. Use the dashboard for connections
+and credentials, or **Management** to change resources. Controls depend on your
+[permissions](permissions.md) and installed providers.
+You need the platform URL, a login account, and membership of the workspace.
+If the workspace is missing, ask its admin to check membership.
+
+## Get connection details
+
+Expand a dashboard service, wait for **Ready**, then copy or download its
+connection details. Workspace members can copy the client secret under
+**OAuth2 → Credentials**.
+
+For your own Kubernetes access, use [human login](workspace-tokens.md#human-login).
+To give an agent selected access, use [agent access](workspace-tokens.md#agent-access).
+Ready browser services appear under **Links** in the navigation.
+
+### Connect a client
+
+Use the endpoint and credentials from the selected ready connection:
+
+| Service | Client setup |
+| --- | --- |
+| Virtual Kubernetes | Download the kubeconfig, then follow [human login](workspace-tokens.md#human-login) or [headless kubectl](workspace-tokens.md#headless-kubectl). |
+| PostgreSQL | Set the host, port, user, password, and database in a PostgreSQL client. Use `host_external` when supplied for access outside the cluster. |
+| Valkey | Use a Redis-compatible client with the supplied host, port, user, password, and database. Add the configured prefix to keys. |
+| S3 | Set the endpoint, region, access key, and secret key in an S3 client. For an export, also set the session token and use its virtual bucket. |
+
+Cluster-local `.svc` hosts need access from the service network. If no external
+endpoint is published, ask the platform operator for the supported network
+path. Keep the platform's TLS settings; do not disable certificate checks.
+
+Confirm access with a read in the selected database, bucket, or Kubernetes
+namespace. **Ready** confirms provider state; it does not test your network or
+client login. If access fails, keep the service name and error message and use
+[failure checks](operations.md#diagnose-failures) with your platform operator.
 
 ## Create a workspace
 
-Global API admins can select **Create workspace** on the workspace list.
-Enter the name after any fixed prefix and choose the owner username. For each
-provider, choose a Composition and, if needed, a Configuration override. Keep
-the composition's default configuration when no override is needed. Storage
-and Datalab can use different choices.
+Global API administrators can create workspaces:
 
-After creation, open the workspace and wait for its services to become ready.
-The delete button on the workspace list also requires global administration
-and opens a confirmation dialog. It requests deletion of the workspace
-Storage and Datalab resources.
+1. On the workspace list, select **Create workspace**.
+2. Enter a name after any fixed prefix, then enter the owner's username.
+3. For each provider, choose a **Composition**. This selects the resource template.
+   Keep its default **Configuration**, or choose an override supplied by your platform.
+   Storage and Datalab can use different choices.
+4. Select **Create**, open the workspace, and wait for its services to become ready.
+
+To delete a workspace, use its delete button on the workspace list and confirm.
+This also requests deletion of its Storage and Datalab resources.
 
 ## Members
 
-In **Management → Members**, select **Add Member**, enter the username, choose
-a role, and select **Save**. You can also change an existing member's role.
-The owner's role cannot be edited here.
+1. Open **Management → Members** and select **Add Member**.
+2. Enter the username, choose a role, and confirm with **Add Member**.
+
+To change an existing member's role, edit the table and select **Save**.
+The owner's role cannot be changed here.
 
 ## Buckets
 
-In **Management → Buckets**, select **Add Bucket**, enter a name, and select
-**Save**. The dashboard shows the connection when the provider reports it as
-ready.
+### Create a bucket
 
-To use a bucket from another workspace, enable **Show all available buckets**
-under **Linked Buckets**, then select **Request bucket access**. Admins of the
-workspace that owns the bucket can grant, deny, or revoke access in
-**Management → Bucket requests**. Check the request status before using the
-bucket.
+1. Open **Management → Buckets** and select **Add Bucket**.
+2. Enter a name. Enable **Discoverable** to let other workspaces find the bucket.
+   Confirm with **Add Bucket**.
+3. Use the dashboard connection when the bucket is ready.
 
-Use **Lifecycle rules** to set a target and a `Notify` or `Delete` action.
-Choose a minimum age or a fixed time, apply the rules, then save the bucket
-changes.
+### Request access to another workspace's bucket
+
+1. Under **Management → Buckets → Linked Buckets**, enable **Show all available buckets**.
+2. Find the bucket and select **Request bucket access**.
+3. Check **Linked Buckets** for approval by the owning workspace's admin.
+
+To grant, deny, or revoke a request for a bucket you own, open
+**Management → Requested Buckets** in the owning workspace.
+
+### Set lifecycle rules
+
+Open **Lifecycle rules** for the bucket. Choose a target, a `Notify` or
+`Delete` action, and a minimum age or fixed time. Select **Apply**, then
+**Save** to submit the bucket changes.
 
 ## Stores
 
-In **Management → Stores**, create a PostgreSQL or Valkey instance. Choose its
-name, storage size, and database names or key prefixes. Each instance has its
-own credentials; names within the same instance share them. Valkey prefixes
-do not isolate users.
+1. Open **Management → Stores** and select **Add Store**.
+2. Choose PostgreSQL or Valkey. Enter a name, storage size, and comma-separated
+   database names or key prefixes. Confirm with **Add Store**.
+3. When the instance is ready, copy its connection details from the dashboard.
 
-Copy the connection details from the dashboard once the instance is ready.
-Backups use provider-managed CSI snapshots and need platform support.
+Each instance has its own credentials. Databases or prefixes in that instance
+share those credentials; Valkey prefixes do not isolate users. Scheduled
+backups need platform support for CSI snapshots.
 
 ## Virtual clusters
 
-In **Management → Vclusters**, add a namespace access profile with `view`,
-`edit`, or `admin` access. When the profile is ready, download its kubeconfig
-from the dashboard. Your token must contain the matching profile role; see
-[credential access](permissions.md#credentials).
+To add namespace access to an existing virtual cluster:
 
-The kubeconfig selects a server and a default namespace. Its token and the
-Kubernetes role bindings determine what you can do. Removing a profile blocks
-new credential reads and token exchanges. Tokens already issued can remain
-valid until they expire.
+1. Open **Management → Vclusters** and select **Add access profile** for the cluster.
+2. Enter the profile name and namespace. Choose `view`, `edit`, or `admin`,
+   then confirm with **Add access profile**.
+3. When the profile is ready, download its kubeconfig from the dashboard.
+   Follow [the token guide](workspace-tokens.md#headless-kubectl) for headless access.
+
+Token roles and Kubernetes bindings determine access. The token needs the
+[matching profile role](permissions.md#credentials); the kubeconfig selects the
+server and default namespace. Removing a profile blocks new credential reads;
+issued tokens can remain valid until expiry.
 
 ## Volumes
 
-In **Management → Volumes**, create a named volume and check its PVC and backup
-status. Volume names start with a letter. Sizes must be positive integers in
-Mi, Gi, or Ti, such as `500Mi` or `2Gi`.
+Open **Management → Volumes**, select **Add volume**, enter its name and size,
+and confirm in the dialog. Names start with a letter. Sizes use positive
+integers in Mi, Gi, or Ti, such as `500Mi` or `2Gi`. Check the PVC and backup
+status in the table.
 
-To make a volume available inside a virtual cluster:
+To use a volume inside a virtual cluster:
 
-1. Open **Vclusters → Volume bindings** and select **Add volume binding**.
-2. Select the volume and enter the target namespace and PVC name.
-3. Select **Add volume binding** to confirm, then configure the workload to use that PVC.
+1. Open **Management → Vclusters** and find **Volume bindings** for the cluster.
+2. Select **Add volume binding**, choose the volume, and enter the target namespace and PVC name.
+3. Confirm with **Add volume binding**, then configure your workload to use that PVC.
 
-Each volume can have one binding across all virtual clusters. The selector
-shows existing bindings and disables volumes that are unavailable or waiting
-for cleanup. Reload the page to check the latest state.
+Each volume can have one binding across all virtual clusters. Unavailable volumes
+are disabled in the selector; reload to check again. A PVC can stay `Pending`
+until a workload starts; a binding alone does not confirm that a Pod has mounted it.
 
-Before removing a binding, stop and remove the Pods that use it. Removing the
-binding keeps the host volume. The volume and its old target PVC name stay
-reserved until cleanup finishes. If they remain unavailable, ask the platform
-admin to check [binding cleanup](../SECURITY.md#volume-binding-cleanup).
+Before selecting **Remove binding**, stop and remove the Pods that use the
+volume. Removal keeps the host volume. The volume and its old target PVC name
+stay reserved until cleanup finishes. If they remain unavailable, ask your
+platform admin to check [binding cleanup](https://github.com/versioneer-tech/workspace-r/blob/main/SECURITY.md#volume-binding-cleanup).
 
-A binding shown as configured does not confirm that a Pod has mounted it.
-A PVC in `Pending` can still be selected because some storage binds only when
-a workload starts. The provider uses `ReadWriteOnce`, which allows more than
-one Pod on the same node; one binding does not enforce a single consuming Pod.
+Volumes use `ReadWriteOnce`, which permits multiple Pods on the same node.
+One binding does not enforce a single consuming Pod.
 
 ## API data and names
 
-The running API's `/docs` page has the request fields and response schemas.
+Use the running API's `/docs` page for request fields and response schemas.
+[Connection selectors](permissions.md#select-connections) let API clients
+request individual service credentials.
+
 New resource names use 1–30 lowercase letters, digits, or hyphens, and start
 and end with a letter or digit. Bucket names need at least three characters.
-Volume names start with a letter. Binding target names start with a letter
-and have at most 63 characters.
+Binding target names start with a letter and have at most 63 characters.
 
-The dashboard reads provider status. Management forms also read the declared
-configuration: `spec.stores`, `spec.volumes`, and
-`spec.vclusters.<instance>.volumeBindings`. The provider has no separate
-readiness status for bindings, so the UI shows them as configured. Credentials
-come from ready connections; [Permissions](permissions.md#select-connections)
-explains how to request them through the API.
+Management shows your requested configuration. The dashboard shows the provider's
+reported state, so changes can take time to appear there.

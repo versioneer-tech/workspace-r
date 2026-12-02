@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import base64
-import binascii
 import hashlib
 import json
 import logging
 import re
 import uuid
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import Annotated, Any, Literal
@@ -38,13 +38,13 @@ from .models import (
     BucketLifecycleRuleMode,
     BucketPermission,
     Connection,
+    ConnectionSecretRef,
     CredentialReference,
     Credentials,
     Datalab,
     Endpoint,
     Membership,
     MembershipRole,
-    OAuth2Client,
     OAuth2Connection,
     Storage,
     Store,
@@ -64,7 +64,6 @@ from .models import (
     WorkspaceProviderOptions,
     WorkspaceProviderSelection,
     WorkspaceStatus,
-    WorkspaceToken,
     validate_resource_name,
 )
 from .volumes import OBJECT_API, REMOVALS_ANNOTATION, VolumeInventory, VolumeRemoval, field, removals
@@ -107,7 +106,7 @@ def _to_datetime(ts: Any) -> datetime | None:
 WORKSPACE_NAME_PATTERN = _workspace_name_pattern()
 workspace_path_type = Path(..., pattern=WORKSPACE_NAME_PATTERN)
 
-API_STORAGE = "pkg.internal/v1beta1"
+API_STORAGE = "versioneer.at/v1"
 API_DATALAB = "versioneer.at/v1"
 API_ENVIRONMENT = "apiextensions.crossplane.io/v1beta1"
 API_COMPOSITION = "apiextensions.crossplane.io/v1"
@@ -115,12 +114,12 @@ KIND_ENVIRONMENT = "EnvironmentConfig"
 KIND_COMPOSITION = "Composition"
 KIND_STORAGE = "Storage"
 KIND_DATALAB = "Datalab"
-CRD_STORAGE = "storages.pkg.internal"
+CRD_STORAGE = "storages.versioneer.at"
 CRD_DATALAB = "datalabs.versioneer.at"
-STORAGE_ENVIRONMENT_LABEL = "storages.pkg.internal/name"
-DATALAB_ENVIRONMENT_LABEL = "datalabs.pkg.internal/name"
-STORAGE_BACKEND_LABEL = "storages.pkg.internal/backend"
-DATALAB_BACKEND_LABEL = "datalabs.pkg.internal/backend"
+STORAGE_ENVIRONMENT_LABEL = "storages.versioneer.at/name"
+DATALAB_ENVIRONMENT_LABEL = "datalabs.versioneer.at/name"
+STORAGE_BACKEND_LABEL = "storages.versioneer.at/backend"
+DATALAB_BACKEND_LABEL = "datalabs.versioneer.at/backend"
 
 
 @app.on_event("startup")
@@ -245,8 +244,8 @@ def _workspace_permissions(request: Request, workspace_name: str) -> set[UserPer
         workspace_perms |= user_ctx["workspaces"]["*"]
     if workspace_name in user_ctx["workspaces"]:
         workspace_perms |= user_ctx["workspaces"][workspace_name]
-    if "ws_admin" not in _workspace_roles(request, workspace_name):
-        workspace_perms.discard(UserPermission.ISSUE_TOKENS)
+    if not {"ws_access", "ws_admin"}.intersection(_workspace_roles(request, workspace_name)):
+        workspace_perms.discard(UserPermission.VIEW_OAUTH2_CREDENTIALS)
     return workspace_perms
 
 
@@ -260,6 +259,10 @@ def _workspace_roles(request: Request, workspace_name: str) -> set[str]:
     access = resources.get(workspace_name, {}) if isinstance(resources, dict) else {}
     roles = access.get("roles", []) if isinstance(access, dict) else []
     return {role for role in roles if isinstance(role, str)} if isinstance(roles, list) else set()
+
+
+def _workspace_profile_roles(request: Request, workspace_name: str) -> set[str]:
+    return {role for role in _workspace_roles(request, workspace_name) if role.startswith(("vclusters_", "s3_"))}
 
 
 def _require_admin(request: Request) -> None:
@@ -685,22 +688,31 @@ def _matches_connection_selector(connection: CredentialReference, selectors: Seq
     )
 
 
-def _oauth2_from_datalab(datalab: Any, workspace_name: str) -> list[OAuth2Connection]:
+def _oauth2_from_datalab(datalab: Any, workspace_name: str, *, resolve: Sequence[str]) -> list[OAuth2Connection]:
     connections = []
     for entry in _datalab_status(datalab).get("oauth2") or []:
         if not isinstance(entry, dict):
             continue
         try:
-            connections.append(
-                OAuth2Connection.model_validate(
-                    {
-                        **{key: entry[key] for key in ("name", "type", "ready") if key in entry},
-                        "issuer_url": entry.get("issuerUrl"),
-                    }
-                )
+            connection = OAuth2Connection.model_validate(
+                {
+                    **{key: entry[key] for key in ("name", "type", "ready") if key in entry},
+                    "issuer_url": entry.get("issuerUrl"),
+                }
             )
         except ValidationError:
             logger.warning("Ignoring invalid OAuth2 metadata for workspace '%s'.", workspace_name)
+            continue
+        if _matches_connection_selector(connection, resolve):
+            with suppress(ValidationError):
+                connection.secret_ref = ConnectionSecretRef.model_validate(entry.get("secretRef"))
+            _resolve_connection(connection)
+            if connection.credentials is not None:
+                secret = connection.credentials.get("clientSecret", "")
+                connection.credentials = {"clientSecret": secret} if secret.strip() else None
+                if connection.credentials is None:
+                    connection.resolution_error = "invalid_secret"
+        connections.append(connection)
     return connections
 
 
@@ -719,7 +731,7 @@ def _vcluster_connection_permitted(entry: Mapping[str, Any], datalab: Any, roles
     if f"vclusters_{instance}_{group}" not in roles:
         return False
     if group == "cluster-admin":
-        return "ws_admin" in roles and entry.get("role") == "cluster-admin" and entry.get("targetNamespace") == "*"
+        return entry.get("role") == "cluster-admin" and entry.get("targetNamespace") == "*"
     return any(
         profile.get("name") == group
         and profile.get("role") in {"view", "edit", "admin"}
@@ -731,7 +743,9 @@ def _vcluster_connection_permitted(entry: Mapping[str, Any], datalab: Any, roles
 
 def _proxy_only(request: Request, workspace_name: str) -> bool:
     roles = _workspace_roles(request, workspace_name)
-    return "ws_api" in roles and not roles.intersection({"ws_access", "ws_admin"})
+    if roles.intersection({"ws_access", "ws_admin"}):
+        return False
+    return "ws_api" in roles or bool(_workspace_profile_roles(request, workspace_name))
 
 
 def _resolve_proxy_connection(connection: Connection, request: Request, workspace_name: str, datalab: Any) -> None:
@@ -741,7 +755,7 @@ def _resolve_proxy_connection(connection: Connection, request: Request, workspac
     if (
         not _payload_has_audience(claims, client.name)
         or not _payload_has_audience(claims, config.AUTH_AUDIENCE)
-        or not {"ws_api", f"s3_{connection.name}"}.issubset(_workspace_roles(request, workspace_name))
+        or f"s3_{connection.name}" not in _workspace_roles(request, workspace_name)
     ):
         raise HTTPException(status_code=HTTPStatus.UNAUTHORIZED, detail={"error": "invalid_workspace_token"})
     connection.expiration = datetime.fromtimestamp(claims["exp"], UTC)
@@ -799,6 +813,7 @@ def _connections_from_datalab(datalab: Any, workspace_name: str, *, request: Req
     status = _datalab_status(datalab)
     entries = [entry for entry in status.get("connections") or [] if isinstance(entry, dict)]
     roles = _workspace_roles(request, workspace_name)
+    general_credentials = UserPermission.VIEW_CONNECTION_CREDENTIALS in _workspace_permissions(request, workspace_name)
     # Build the denial set from raw metadata so invalid entries cannot enable aliases.
     oauth2_entries = [entry for entry in status.get("oauth2") or [] if isinstance(entry, dict)]
     oauth2_entries.extend(entry for entry in entries if entry.get("type") in {"oauth2", "client"})
@@ -828,6 +843,10 @@ def _connections_from_datalab(datalab: Any, workspace_name: str, *, request: Req
         except ValidationError:
             logger.warning("Ignoring invalid connection metadata for workspace '%s'.", workspace_name)
             continue
+        if not general_credentials and (
+            connection.type != "vcluster" or f"vclusters_{connection.instance}_{connection.group}" not in roles
+        ):
+            continue
         ref = _secret_ref_key(entry)
         selected = _matches_connection_selector(connection, resolve)
         if ref in oauth2_refs or connection.type in {"oauth2", "client"}:
@@ -844,16 +863,18 @@ def _connections_from_datalab(datalab: Any, workspace_name: str, *, request: Req
             if selected:
                 connection.resolution_error = "s3_export_required" if exports else "s3_proxy_unavailable"
         elif selected:
-            if UserPermission.VIEW_CONNECTION_CREDENTIALS in _workspace_permissions(request, workspace_name):
+            if general_credentials or (connection.type == "vcluster" and _vcluster_connection_permitted(entry, datalab, roles)):
                 _resolve_connection(connection)
             else:
                 connection.resolution_error = "not_permitted"
         connections.append(connection)
     for connection in exports:
+        if not general_credentials and connection.role not in roles:
+            continue
         if _matches_connection_selector(connection, resolve):
             if not connection.ready:
                 connection.resolution_error = "s3_proxy_unavailable"
-            elif not {"ws_api", connection.role}.issubset(roles):
+            elif connection.role not in roles:
                 connection.resolution_error = "s3_export_not_permitted"
             else:
                 _resolve_proxy_connection(connection, request, workspace_name, datalab)
@@ -907,6 +928,7 @@ def _combine_workspace(
     workspace_name: str,
     *,
     resolve_connections: Sequence[str] = ("s3:primary",),
+    resolve_oauth2: Sequence[str] = (),
     management: bool = False,
 ) -> Workspace:
     storage_cr = _get_cr(API_STORAGE, KIND_STORAGE, workspace_name, required=False)
@@ -916,6 +938,7 @@ def _combine_workspace(
 
     user_ctx = request.state.user
     workspace_perms = _workspace_permissions(request, workspace_name)
+    profile_only = not workspace_perms and bool(_workspace_profile_roles(request, workspace_name))
     available_store_types = _available_store_types(datalab_cr is not None)
 
     storage_spec = _to_spec_dict(storage_cr) or {}
@@ -978,7 +1001,7 @@ def _combine_workspace(
             )
         )
 
-    oauth2 = _oauth2_from_datalab(datalab_cr, workspace_name)
+    oauth2 = [] if profile_only else _oauth2_from_datalab(datalab_cr, workspace_name, resolve=resolve_oauth2)
     connections = _connections_from_datalab(datalab_cr, workspace_name, request=request, resolve=resolve_connections)
     credentials: Credentials | None = None
     primary = next((connection for connection in connections if connection.type == "s3" and connection.name == "primary"), None)
@@ -1024,11 +1047,11 @@ def _combine_workspace(
     datalab = Datalab(
         memberships=memberships,
         available=datalab_cr is not None,
-        available_store_types=available_store_types,
+        available_store_types=[] if profile_only else available_store_types,
         stores=_declared_stores(datalab_spec, available_store_types, dl_created_at) if management else _published_stores(connections),
         vclusters=_vclusters_from_datalab(datalab_cr, management=management),
         volumes=_volumes_from_datalab(datalab_cr, management=management) if UserPermission.VIEW_VOLUMES in workspace_perms else [],
-        endpoints=_endpoints_from_datalab(datalab_cr),
+        endpoints=[] if profile_only else _endpoints_from_datalab(datalab_cr),
         connections=connections,
         oauth2=oauth2,
     )
@@ -1168,23 +1191,13 @@ def make_external_url(request: Request, path: str) -> str:
     return base + path
 
 
-def _broker_timeout_seconds() -> float:
-    raw = config.TOKEN_BROKER_TIMEOUT_SECONDS
+def _oauth_timeout_seconds() -> float:
+    raw = config.OAUTH_TIMEOUT_SECONDS
     try:
         return max(1.0, float(str(raw).strip()))
     except (TypeError, ValueError):
-        logger.warning("Invalid TOKEN_BROKER_TIMEOUT_SECONDS=%r; using 10 seconds.", raw)
+        logger.warning("Invalid OAUTH_TIMEOUT_SECONDS=%r; using 10 seconds.", raw)
         return 10.0
-
-
-def _decode_jwt_payload(token: str) -> dict[str, Any] | None:
-    try:
-        _header_b64, payload_b64, _sig = token.split(".")
-        payload_b64 += "=" * (-len(payload_b64) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(payload_b64).decode("utf-8"))
-    except (ValueError, TypeError, json.JSONDecodeError, binascii.Error, UnicodeDecodeError):
-        return None
-    return payload if isinstance(payload, dict) else None
 
 
 def _payload_has_audience(payload: dict[str, Any], expected_audience: str) -> bool:
@@ -1196,7 +1209,7 @@ def _payload_has_audience(payload: dict[str, Any], expected_audience: str) -> bo
     return False
 
 
-def _workspace_oauth_client(workspace_name: str, datalab: Any) -> OAuth2Client:
+def _workspace_oauth_client(workspace_name: str, datalab: Any) -> OAuth2Connection:
     if datalab is None:
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="Workspace not found")
     clients = []
@@ -1205,7 +1218,14 @@ def _workspace_oauth_client(workspace_name: str, datalab: Any) -> OAuth2Client:
             continue
         try:
             clients.append(
-                OAuth2Client.model_validate({**entry, "issuer_url": entry.get("issuerUrl"), "secret_ref": entry.get("secretRef")})
+                OAuth2Connection.model_validate(
+                    {
+                        "name": entry.get("name"),
+                        "type": entry.get("type"),
+                        "ready": entry.get("ready"),
+                        "issuer_url": entry.get("issuerUrl"),
+                    }
+                )
             )
         except ValidationError as error:
             raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "workspace_oauth_client_invalid"}) from error
@@ -1219,37 +1239,6 @@ def _workspace_oauth_client(workspace_name: str, datalab: Any) -> OAuth2Client:
     return client
 
 
-def _workspace_oauth_client_credentials(client: OAuth2Client) -> tuple[str, str]:
-    secret_name = client.secret_ref.name
-    secret = fetch_secret(secret_name, client.secret_ref.namespace)
-    data = secret.data if secret else None
-    if not data:
-        raise HTTPException(
-            status_code=HTTPStatus.NOT_FOUND,
-            detail={"error": "oauth_client_secret_not_found", "secret": secret_name},
-        )
-
-    try:
-        client_secret = base64.b64decode(data["clientSecret"], validate=True).decode("utf-8").strip()
-    except (KeyError, TypeError, ValueError, UnicodeDecodeError) as e:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_GATEWAY,
-            detail={"error": "oauth_client_secret_invalid", "secret": secret_name},
-        ) from e
-
-    if not client_secret:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_GATEWAY,
-            detail={"error": "oauth_client_secret_invalid", "secret": secret_name},
-        )
-    return client.name, client_secret
-
-
-def _require_workspace_token_broker_role(request: Request, workspace_name: str) -> None:
-    if "ws_admin" not in _workspace_roles(request, workspace_name):
-        raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Workspace ws_admin role required")
-
-
 def _discover_oauth_metadata(issuer: str) -> dict[str, Any]:
     issuer_url = _http_url(issuer)
     if not issuer_url or urlsplit(issuer_url).scheme != "https" or urlsplit(issuer_url).query or urlsplit(issuer_url).fragment:
@@ -1261,7 +1250,7 @@ def _discover_oauth_metadata(issuer: str) -> dict[str, Any]:
         response = requests.get(
             f"{issuer_url.rstrip('/')}/.well-known/openid-configuration",
             headers={"Accept": "application/json"},
-            timeout=_broker_timeout_seconds(),
+            timeout=_oauth_timeout_seconds(),
             allow_redirects=False,
         )
         response.raise_for_status()
@@ -1278,129 +1267,12 @@ def _discover_oauth_metadata(issuer: str) -> dict[str, Any]:
     return metadata
 
 
-def _request_workspace_token(
-    token_endpoint: str, client_id: str, client_secret: str, data: Mapping[str, str | list[str]]
-) -> dict[str, Any]:
-    try:
-        response = requests.post(
-            token_endpoint,
-            data=data,
-            auth=(client_id, client_secret),
-            headers={"Accept": "application/json"},
-            timeout=_broker_timeout_seconds(),
-            allow_redirects=False,
-        )
-    except requests.RequestException as e:
-        logger.warning("Workspace token request failed.")
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_GATEWAY,
-            detail={"error": "token_endpoint_unreachable"},
-        ) from e
-
-    if response.status_code != HTTPStatus.OK:
-        logger.warning("Workspace token endpoint returned status %s.", response.status_code)
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_GATEWAY,
-            detail={"error": "token_endpoint_error", "status": response.status_code},
-        )
-
-    try:
-        payload = response.json()
-    except ValueError as e:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_GATEWAY,
-            detail={"error": "token_endpoint_invalid_json"},
-        ) from e
-
-    if not isinstance(payload, dict):
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_GATEWAY,
-            detail={"error": "token_endpoint_invalid_json"},
-        )
-
-    return payload
-
-
-def _workspace_exchange_scopes(datalab: Any, workspace_name: str, scope: str) -> dict[str, str]:
-    instances = (_to_spec_dict(datalab) or {}).get("vclusters") or {}
-    allowed = {}
-    declared = {}
-    for instance, settings in instances.items():
-        for group in settings.get("groups") or []:
-            name = group.get("name")
-            if name and name != "cluster-admin" and group.get("role") in {"view", "edit", "admin"}:
-                profile_scope = f"{workspace_name}:vclusters_{instance}_{name}"
-                allowed[profile_scope] = f"vclusters_{instance}_{name}"
-                declared[profile_scope] = group
-    export_scopes = {
-        f"{workspace_name}:s3_{name}": f"s3_{name}" for name in ((_to_spec_dict(datalab) or {}).get("s3") or {}).get("exports") or {}
-    }
-    allowed.update(export_scopes)
-    options = set(scope.split())
-    requested = sorted(options - {"ws_api"})
-    if not options or any(name not in allowed for name in requested):
-        raise HTTPException(
-            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-            detail={"error": "invalid_scope", "message": "Request ws_api or configured vcluster and S3 export scopes"},
-        )
-    published = {
-        f"{workspace_name}:vclusters_{entry.get('instance')}_{entry.get('group')}": entry
-        for entry in _datalab_status(datalab).get("connections") or []
-        if isinstance(entry, dict) and entry.get("type") == "vcluster"
-    }
-    exports = {connection.scope: connection for connection in _s3_export_metadata(datalab, workspace_name)}
-    for name in requested:
-        if name in export_scopes:
-            if name not in exports or not exports[name].ready:
-                raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE, detail={"error": "s3_export_not_ready", "scope": name})
-            continue
-        entry = published.get(name, {})
-        group = declared[name]
-        instance = entry.get("instance")
-        if (
-            (instances.get(instance) or {}).get("hibernated")
-            or entry.get("ready") is not True
-            or entry.get("targetNamespace") != group.get("namespace")
-            or entry.get("role") != group.get("role")
-        ):
-            raise HTTPException(
-                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
-                detail={"error": "vcluster_profile_not_ready", "scope": name},
-            )
-    return {name: allowed[name] for name in requested}
-
-
-def _workspace_exchange_subject(request: Request, client: OAuth2Connection, roles: set[str]) -> str:
-    claims = getattr(request.state, "token_claims", {})
-    resource_access = claims.get("resource_access") or {}
-    workspace_access = resource_access.get(client.name, {}) if isinstance(resource_access, dict) else {}
-    caller_roles = workspace_access.get("roles", []) if isinstance(workspace_access, dict) else []
-    subject = claims.get("sub")
-    if (
-        not isinstance(subject, str)
-        or not subject.strip()
-        or claims.get("iss") != client.issuer_url
-        or not (_payload_has_audience(claims, client.name) or claims.get("azp") == client.name)
-        or not isinstance(caller_roles, list)
-        or any(not isinstance(role, str) for role in caller_roles)
-        or not roles.issubset(caller_roles)
-    ):
-        raise HTTPException(
-            status_code=HTTPStatus.FORBIDDEN,
-            detail={
-                "error": "exchange_not_permitted",
-                "message": "Caller must hold the requested workspace roles and a matching user token",
-            },
-        )
-    return subject
-
-
 def _workspace_signing_keys(metadata: Mapping[str, Any]) -> dict[str, Any]:
     uri = _http_url(metadata.get("jwks_uri"))
     if not uri or urlsplit(uri).scheme != "https" or urlsplit(uri).fragment:
         raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "oauth_jwks_uri_invalid"})
     try:
-        response = requests.get(uri, timeout=_broker_timeout_seconds(), allow_redirects=False, headers={"Accept": "application/json"})
+        response = requests.get(uri, timeout=_oauth_timeout_seconds(), allow_redirects=False, headers={"Accept": "application/json"})
         response.raise_for_status()
         keys = response.json() if response.status_code == HTTPStatus.OK else None
     except (requests.RequestException, ValueError) as e:
@@ -1408,27 +1280,6 @@ def _workspace_signing_keys(metadata: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(keys, dict) or not isinstance(keys.get("keys"), list) or not keys["keys"]:
         raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "oauth_jwks_invalid"})
     return keys
-
-
-def _token_has_only_workspace_roles(payload: Mapping[str, Any], workspace_name: str, expected: set[str]) -> bool:
-    resources = payload.get("resource_access")
-    if not isinstance(resources, dict) or workspace_name not in resources:
-        return False
-    for name, access in resources.items():
-        roles = access.get("roles") if isinstance(access, dict) else None
-        if not isinstance(roles, list) or any(not isinstance(role, str) for role in roles):
-            return False
-        if set(roles) != (expected if name == workspace_name else set()):
-            return False
-    realm = payload.get("realm_access", {})
-    authorization = payload.get("authorization", {})
-    return (
-        isinstance(realm, dict)
-        and not realm.get("roles")
-        and isinstance(authorization, dict)
-        and not authorization.get("permissions")
-        and not any(payload.get(key) for key in ("groups", "roles", "permissions", "client_roles"))
-    )
 
 
 def _verified_workspace_claims(token: str, client: OAuth2Connection, keys: dict[str, Any]) -> dict[str, Any]:
@@ -1462,139 +1313,6 @@ def _verified_workspace_claims(token: str, client: OAuth2Connection, keys: dict[
     return dict(claims)
 
 
-def _validate_issued_workspace_token(
-    token: WorkspaceToken, client: OAuth2Connection, keys: dict[str, Any], subject: str | None, scopes: Mapping[str, str]
-) -> None:
-    claims = _verified_workspace_claims(token.access_token, client, keys)
-    audiences = claims["aud"]
-    if isinstance(audiences, str):
-        audiences = [audiences]
-    allowed_scopes = set(scopes) | {"openid", "basic", "profile", "email"}
-    if (
-        not isinstance(audiences, list)
-        or any(not isinstance(audience, str) for audience in audiences)
-        or set(audiences) != {config.AUTH_AUDIENCE, client.name}
-        or claims.get("typ", "Bearer") != "Bearer"
-        or (subject is not None and claims["sub"] != subject)
-        or not _token_has_only_workspace_roles(claims, client.name, {"ws_api", *scopes.values()})
-        or any(
-            not isinstance(value, str) or not set(scopes).issubset(value.split()) or not set(value.split()).issubset(allowed_scopes)
-            for value in (claims.get("scope", ""), token.scope or "")
-        )
-    ):
-        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "token_validation_failed"})
-
-
-def _validate_brokered_workspace_token(token_response: Mapping[str, Any], workspace_name: str) -> WorkspaceToken:
-    access_token = _clean_str(token_response.get("access_token"))
-    if not access_token:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_GATEWAY,
-            detail={"error": "token_endpoint_missing_access_token"},
-        )
-
-    payload = _decode_jwt_payload(access_token)
-    expected_audience = config.AUTH_AUDIENCE
-    if payload is None or not _payload_has_audience(payload, expected_audience):
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_GATEWAY,
-            detail={"error": "token_validation_failed", "message": "access token is not audience-restricted for Workspace API"},
-        )
-
-    resource_access = payload.get("resource_access") or {}
-    workspace_access = resource_access.get(workspace_name) if isinstance(resource_access, dict) else None
-    roles = workspace_access.get("roles") if isinstance(workspace_access, dict) else []
-    if not isinstance(roles, list) or "ws_api" not in roles:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_GATEWAY,
-            detail={"error": "token_validation_failed", "message": "access token is missing the workspace ws_api role"},
-        )
-
-    token_type = _clean_str(token_response.get("token_type"))
-    if not token_type or token_type.lower() != "bearer":
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_GATEWAY,
-            detail={"error": "token_validation_failed", "message": "access token response is not a bearer token"},
-        )
-
-    try:
-        token = WorkspaceToken(
-            access_token=access_token,
-            token_type=token_type,
-            expires_in=token_response.get("expires_in"),
-            scope=token_response.get("scope"),
-        )
-    except ValidationError as error:
-        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail={"error": "token_validation_failed"}) from error
-
-    return token
-
-
-@app.get(
-    "/workspaces/{workspace_name}/token",
-    status_code=HTTPStatus.OK,
-    response_model=WorkspaceToken,
-    tags=["Workspaces"],
-    summary="Broker a workspace OAuth access token",
-    description=(
-        "Requires the target workspace ws_admin role. Global API admin does not grant token issuance. "
-        "Omit scope for a workspace service-account token. Use scope=ws_api to exchange the caller token without a vcluster profile. "
-        "Supply configured profile scopes to exchange the caller's token for restricted workspace, vcluster, and S3 export access."
-    ),
-    responses={
-        200: {"description": "Workspace access token returned."},
-        403: {"description": "Forbidden."},
-        404: {"description": "Workspace, published OAuth2 client, or referenced Secret not found."},
-        422: {"description": "Invalid or unconfigured profile scope."},
-        502: {"description": "Authorization server or token validation failure."},
-        503: {"description": "Datalab provider unavailable or the OAuth2 client is not ready."},
-    },
-)
-async def get_workspace_token(
-    request: Request,
-    workspace_name: str = workspace_path_type,
-    scope: Annotated[
-        str | None,
-        Query(
-            max_length=2048,
-            description=(
-                "ws_api for user exchange without profiles, or space-separated "
-                "<workspace>:vclusters_<instance>_<profile> and <workspace>:s3_<export> scopes."
-            ),
-        ),
-    ] = None,
-) -> Response:
-    _require_workspace_token_broker_role(request, workspace_name)
-    datalab = _get_cr(API_DATALAB, KIND_DATALAB, workspace_name, required=True)
-    client = _workspace_oauth_client(workspace_name, datalab)
-    scopes = _workspace_exchange_scopes(datalab, workspace_name, scope) if scope is not None else {}
-    subject = _workspace_exchange_subject(request, client, {"ws_api", *scopes.values()}) if scope is not None else None
-    metadata = _discover_oauth_metadata(client.issuer_url)
-    keys = _workspace_signing_keys(metadata)
-    client_id, client_secret = _workspace_oauth_client_credentials(client)
-    data: dict[str, str | list[str]] = {"grant_type": "client_credentials", "audience": config.AUTH_AUDIENCE}
-    if scope is not None:
-        data = {
-            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
-            "subject_token": request.state.access_token,
-            "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
-            "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
-            "scope": " ".join(scopes) if scopes else "basic profile email",
-            "audience": sorted({config.AUTH_AUDIENCE, workspace_name}),
-        }
-    token_response = _request_workspace_token(metadata["token_endpoint"], client_id, client_secret, data)
-    token = _validate_brokered_workspace_token(token_response, workspace_name)
-    _validate_issued_workspace_token(token, client, keys, subject, scopes)
-    return JSONResponse(
-        token.model_dump(mode="json"),
-        status_code=HTTPStatus.OK,
-        headers={
-            "Cache-Control": "no-store",
-            "Pragma": "no-cache",
-        },
-    )
-
-
 @app.get(
     "/workspaces",
     status_code=HTTPStatus.OK,
@@ -1619,7 +1337,10 @@ async def list_workspaces(request: Request) -> Response:
             raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail="Listing workspaces failed") from e
         for item in getattr(resources, "items", []) or []:
             name = _resource_name(item)
-            if name and _workspace_permissions(request, name):
+            if name and (
+                _workspace_permissions(request, name)
+                or (_workspace_profile_roles(request, name) and _payload_has_audience(request.state.token_claims, name))
+            ):
                 workspace_names.add(name)
 
     workspaces = [
@@ -1671,13 +1392,16 @@ async def list_workspaces(request: Request) -> Response:
     description=(
         "Returns workspace storage, memberships, "
         "status, and connection metadata. Repeat `resolve_connections=type:name` to select credentials. "
-        "The default is `s3:primary`, plus `s3-export:*` for API-only callers. `*` and `*:*` select all connections. "
+        "The default is `s3:primary`, plus `s3-export:*` for API-only callers; profile-only tokens select their profiles. "
+        "`*` and `*:*` select all permitted connections. "
         "Unmatched values resolve nothing. "
-        "OAuth2 client secrets remain server-side for all callers. "
+        "Repeat `resolve_oauth2=type:name` to select OAuth2 client secrets; the target workspace ws_access or ws_admin role is required. "
+        "OAuth2 credentials are excluded by default. Global API admin does not grant access to them. "
         "ws_access and ws_admin retain backend S3, PostgreSQL, and Valkey credentials. "
         "ws_api permits service credentials; without ws_access or ws_admin, S3 requires a ready export and its s3_<export> role. "
         "Export credentials use the caller token with explicit region and expiration, without fallback to backend S3 keys. "
-        "Virtual cluster credentials require the caller profile role; cluster administration also requires ws_admin. "
+        "Virtual cluster credentials, including cluster-admin, require the selected instance's profile role. "
+        "Profile-only tokens expose only their selected connections and cannot read other credentials or management data. "
         "Connection selectors never resolve OAuth2 entries. Only ready entries are resolved. "
         "If `Accept: text/html` and UI mode is enabled, "
         "returns an HTML page embedding the workspace data."
@@ -1697,21 +1421,40 @@ async def get_workspace(
     resolve_connections: Annotated[
         list[str] | None,
         Query(
-            description="Repeat type:name selectors, including s3-export:<export>. Default: s3:primary, plus exports for API-only callers."
+            description=(
+                "Repeat type:name selectors. Default: s3:primary, plus exports for API-only callers; "
+                "selected profiles for profile-only tokens."
+            )
         ),
     ] = None,
+    resolve_oauth2: Annotated[
+        list[str] | None, Query(description="OAuth2 type:name selectors. Default: none. Requires the workspace ws_access or ws_admin role.")
+    ] = None,
 ) -> Response:
-    if not _workspace_permissions(request, workspace_name):
+    permissions = _workspace_permissions(request, workspace_name)
+    profile_only = not permissions and bool(_workspace_profile_roles(request, workspace_name))
+    if not permissions and not profile_only:
         raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Forbidden")
+    if profile_only:
+        if not _payload_has_audience(request.state.token_claims, workspace_name):
+            raise HTTPException(status_code=HTTPStatus.UNAUTHORIZED, detail="Invalid workspace token audience")
+        if view == "management":
+            raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Forbidden")
 
-    selectors = (
-        resolve_connections
-        if resolve_connections is not None
-        else ["s3:primary", *(["s3-export:*"] if _proxy_only(request, workspace_name) else [])]
-    )
-    if selectors:
+    if resolve_connections is not None:
+        selectors = resolve_connections
+    elif profile_only:
+        selectors = ["vcluster:*", "s3-export:*"]
+    else:
+        selectors = ["s3:primary", *(["s3-export:*"] if _proxy_only(request, workspace_name) else [])]
+    if selectors and not profile_only:
         _require_workspace_permission(request, workspace_name, UserPermission.VIEW_CONNECTION_CREDENTIALS)
-    ws = _combine_workspace(request, workspace_name, resolve_connections=selectors, management=view == "management")
+    oauth2_selectors = [selector for selector in resolve_oauth2 or [] if selector != "none"]
+    if oauth2_selectors:
+        _require_workspace_permission(request, workspace_name, UserPermission.VIEW_OAUTH2_CREDENTIALS)
+    ws = _combine_workspace(
+        request, workspace_name, resolve_connections=selectors, resolve_oauth2=oauth2_selectors, management=view == "management"
+    )
 
     accept_header = request.headers.get("accept", "").lower()
     if "text/html" in accept_header and templates is not None and (config.UI_MODE == "ui" or request.query_params.get("devmode") == "true"):

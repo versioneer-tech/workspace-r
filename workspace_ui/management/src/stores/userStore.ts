@@ -33,6 +33,9 @@ export const useUserStore = defineStore('user', {
     canViewConnectionCredentials(): boolean {
       return this.permissions.includes('VIEW_CONNECTION_CREDENTIALS')
     },
+    canViewOAuth2Credentials(): boolean {
+      return this.permissions.includes('VIEW_OAUTH2_CREDENTIALS')
+    },
     canViewMembers(): boolean {
       return this.permissions.includes('VIEW_MEMBERS')
     },

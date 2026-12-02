@@ -124,18 +124,17 @@ def report_archive(reports: Path, target: Path) -> None:
 
 
 def upload_assets(repository: str, tag: str, assets: list[Path]) -> bool:
-    result = subprocess.run(
-        ["gh", "release", "view", tag, "--repo", repository, "--json", "isDraft"], capture_output=True, text=True, check=False
-    )
+    view = ["gh", "release", "view", tag, "--repo", repository, "--json", "isDraft,assets"]
+    result = subprocess.run(view, capture_output=True, text=True, check=False)
     if result.returncode:
         if "release not found" not in result.stderr.lower() and "HTTP 404" not in result.stderr:
             message = "Cannot establish whether the release exists"
             raise ValueError(message)
         security.run(["gh", "release", "create", tag, "--repo", repository, "--verify-tag", "--draft", "--generate-notes"])
-        draft = True
-    else:
-        draft = json.loads(result.stdout)["isDraft"]
-    info = api(f"repos/{repository}/releases/tags/{tag}")
+        result = security.run(view, capture_output=True, text=True)
+    # The REST tag endpoint returns published releases only.
+    info = json.loads(result.stdout)
+    draft = info["isDraft"]
     existing_names = {asset["name"] for asset in info["assets"]}
     with tempfile.TemporaryDirectory(prefix="workspace-r-release-") as temporary:
         for path in assets:

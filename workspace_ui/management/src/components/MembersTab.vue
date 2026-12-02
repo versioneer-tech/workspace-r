@@ -7,8 +7,8 @@
       flat
       no-caps
       class="q-mt-sm"
-      @click="addMemberRow"
-      :disable="!canManageMembers"
+      @click="openMemberDialog"
+      :disable="!canManageMembers || saving"
     >
       <q-icon name="add" class="q-mr-sm" />
       Add Member
@@ -16,34 +16,16 @@
   </div>
 
   <q-table
-    ref="memberTable"
     class="my-sticky-header-table"
     style="height: calc(100vh - 330px)"
     :rows="myMemberships"
     :columns="memberColumns"
-    row-key="id"
+    row-key="member"
     flat
     bordered
     :pagination="initialPagination"
     :rows-per-page-options="[0]"
   >
-
-    <template v-slot:body-cell-member="props">
-      <q-td :props="props">
-        <q-input
-          v-if="props.row.isNew"
-          v-model="props.row.member"
-          outlined
-          dense
-          hide-bottom-space
-          placeholder="Member name"
-        >
-        </q-input>
-        <span v-else>
-          {{ props.row.member }}
-        </span>
-      </q-td>
-    </template>
 
     <template v-slot:body-cell-role="props">
       <q-td :props="props">
@@ -56,6 +38,7 @@
           emit-value
           map-options
           hide-bottom-space
+          :disable="saving"
           style="min-width: 160px"
         />
         <span v-else>
@@ -64,27 +47,36 @@
       </q-td>
     </template>
 
-    <template v-slot:body-cell-actions="props">
-      <q-td :props="props">
-        <q-btn v-if="props.row.role !== 'owner' && props.row.isNew" dense flat icon="delete" color="negative"
-               @click="myMemberships.splice(props.rowIndex, 1)">
-          <q-tooltip>Remove member</q-tooltip>
-        </q-btn>
-      </q-td>
-    </template>
-
   </q-table>
 
-  <q-btn color="primary" no-caps label="Save" @click="createMembers" style="margin-top: 5px" :disable="!canManageMembers || !hasChanged" />
+  <q-btn color="primary" no-caps label="Save" @click="createMembers()" style="margin-top: 5px" :loading="saving" :disable="!canManageMembers || !hasChanged" />
+
+  <q-dialog v-model="memberDialogOpen" :persistent="saving">
+    <q-card style="width: 480px; max-width: 95vw">
+      <q-form @submit="createMembers({ member: memberName.trim(), role: memberRole, isNew: true })">
+        <q-card-section class="text-h6">Add Member</q-card-section>
+        <q-card-section class="q-gutter-md">
+          <q-input v-model="memberName" label="Username" outlined dense autofocus :disable="saving"
+            :rules="[value => memberNameError(value) || true]" />
+          <q-select v-model="memberRole" :options="roleOptions" label="Role" outlined dense :disable="saving" />
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat no-caps label="Cancel" v-close-popup :disable="saving" />
+          <q-btn type="submit" color="primary" no-caps label="Add Member" :loading="saving" :disable="!canManageMembers" />
+        </q-card-actions>
+      </q-form>
+    </q-card>
+  </q-dialog>
 
 </template>
 
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
-import type {QTable, QTableColumn} from 'quasar'
+import type {QTableColumn} from 'quasar'
 import {useQuasar} from 'quasar'
 import type {Membership} from '@/models/models'
-import {formatDate, scrollToAndFocusLastRow} from '@/services/common'
+import {formatDate} from '@/services/common'
+import {apiErrorMessage} from '@/services/apiErrors'
 import {saveMembers} from '@/services/api'
 import {useUserStore} from '@/stores/userStore'
 
@@ -134,7 +126,10 @@ const hasChanged = computed(() => {
   return false
 })
 
-const memberTable = ref<QTable | null>(null)
+const memberDialogOpen = ref(false)
+const saving = ref(false)
+const memberName = ref('')
+const memberRole = ref<MembershipRole>('user')
 
 const memberColumns: QTableColumn<Membership>[] = [
   {
@@ -154,12 +149,6 @@ const memberColumns: QTableColumn<Membership>[] = [
     label: 'Created',
     field: (row) => row.creation_timestamp ? formatDate(row.creation_timestamp) : (row.isPending ? 'Pending' : ''),
     align: 'left',
-  },
-  {
-    name: 'actions',
-    label: '',
-    field: 'role',
-    align: 'center'
   }
 ]
 
@@ -172,31 +161,28 @@ const initialPagination = {
 
 const canManageMembers = computed(() => userStore.canManageMembers)
 
-function addMemberRow() {
-  const newRow = {
-    id: crypto.randomUUID(),
-    member: '',
-    role: 'user',
-    isNew: true
-  } as Membership & { id: string }
-
-  const idxNewMember = myMemberships.value.findIndex((m) => !m.member)
-  if (idxNewMember < 0) {
-    myMemberships.value.push(newRow)
-  }
-
-  scrollToAndFocusLastRow(memberTable.value)
+function memberNameError(value: string): string {
+  const name = value.trim()
+  return !name ? 'Enter a username.'
+    : myMemberships.value.some(member => member.member === name) ? 'Member already exists.' : ''
 }
 
+function openMemberDialog() {
+  if (!canManageMembers.value || saving.value) return
+  memberName.value = ''
+  memberRole.value = 'user'
+  memberDialogOpen.value = true
+}
 
-function createMembers() {
-  if (!canManageMembers.value) {
+async function createMembers(added?: Membership) {
+  if (!canManageMembers.value || saving.value || (added && memberNameError(added.member))) {
     return
   }
 
   const nowIso = new Date().toISOString()
+  const rows = added ? [...myMemberships.value, added] : myMemberships.value
 
-  const memberships = myMemberships.value
+  const memberships = rows
     .filter(m => !!m.member)
     .filter(m => (String(m.role || '').toLowerCase() !== 'owner'))
     .map(m => ({
@@ -205,29 +191,18 @@ function createMembers() {
       creation_timestamp: m.creation_timestamp ?? nowIso,
     }))
 
-  saveMembers(props.workspaceName, memberships)
-    .then(() => {
-        myMemberships.value.forEach((member: Membership) => {
-          if (member.isNew) {
-            member.isPending = true
-          }
-          member.isNew = false
-        })
-        initialMemberships.value = myMemberships.value.map(m => ({ ...m }))
-
-        $q.notify({
-          type: 'positive',
-          message: 'Members were successfully submitted!'
-        })
-      }
-    )
-    .catch((err) => {
-      const msg = err instanceof Error ? err.message : String(err)
-      $q.notify({
-        type: 'negative',
-        message: `Error creating members: ${msg}`
-      })
-    })
+  saving.value = true
+  try {
+    await saveMembers(props.workspaceName, memberships)
+    myMemberships.value = rows.map(member => ({ ...member, isPending: !!(member.isPending || member.isNew), isNew: false }))
+    initialMemberships.value = myMemberships.value.map(member => ({ ...member }))
+    memberDialogOpen.value = false
+    $q.notify({ type: 'positive', message: 'Members submitted.' })
+  } catch (error) {
+    $q.notify({ type: 'negative', message: `Could not save members: ${apiErrorMessage(error)}` })
+  } finally {
+    saving.value = false
+  }
 }
 
 

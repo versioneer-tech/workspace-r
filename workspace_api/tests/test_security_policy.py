@@ -4,6 +4,8 @@
 import importlib.metadata
 import importlib.util
 import io
+import json
+import subprocess
 import tarfile
 from datetime import date
 from pathlib import Path
@@ -71,6 +73,73 @@ def test_release_scan_selection_without_stable_release():
     items = [{"tag_name": tag, "draft": False, "prerelease": True} for tag in ("1.0.0-rc.2", "1.0.0-rc.10")]
     assert release.select(items, []) == ["1.0.0-rc.10"]
     assert release.select([], []) == []
+
+
+@pytest.mark.parametrize("state", ["missing", "draft", "published"])
+def test_release_assets_support_creation_and_retries(monkeypatch, tmp_path, state):
+    asset = tmp_path / "workspace-r.tar"
+    asset.write_bytes(b"checked image")
+    extra = tmp_path / "security-manifest.json"
+    extra.write_text("{}")
+    info = {"isDraft": state != "published", "assets": [] if state == "missing" else [{"name": asset.name}]}
+    if state == "published":
+        info["assets"].append({"name": extra.name})
+    created = False
+    uploaded = []
+
+    def run(arguments, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        nonlocal created
+        command = arguments[2]
+        if command == "view":
+            if state == "missing" and not created:
+                return subprocess.CompletedProcess(arguments, 1, "", "release not found")
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(info), "")
+        if command == "create":
+            assert not created
+            created = True
+        elif command == "download":
+            name = arguments[arguments.index("--pattern") + 1]
+            (Path(arguments[-1]) / name).write_bytes((tmp_path / name).read_bytes())
+        elif command == "upload":
+            uploaded.append(Path(arguments[-1]).name)
+        else:
+            pytest.fail(f"Unexpected release operation: {arguments}")
+        return subprocess.CompletedProcess(arguments, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert release.upload_assets("example/workspace-r", "1.0.0-rc.1", [asset, extra]) is (state != "published")
+    assert created is (state == "missing")
+    expected = {"missing": [asset.name, extra.name], "draft": [extra.name], "published": []}
+    assert uploaded == expected[state]
+
+
+@pytest.mark.parametrize("draft, existing, error", [(True, True, "differs"), (False, True, "differs"), (False, False, "missing")])
+def test_release_assets_reject_changed_or_missing_published_files(monkeypatch, tmp_path, draft, existing, error):
+    asset = tmp_path / "workspace-r.tar"
+    asset.write_bytes(b"checked image")
+    info = {"isDraft": draft, "assets": [{"name": asset.name}] if existing else []}
+
+    def run(arguments, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if arguments[2] == "view":
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(info), "")
+        if arguments[2] == "download":
+            (Path(arguments[-1]) / asset.name).write_bytes(b"different image")
+            return subprocess.CompletedProcess(arguments, 0)
+        pytest.fail(f"Unexpected release operation: {arguments}")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(ValueError, match=error):
+        release.upload_assets("example/workspace-r", "1.0.0-rc.1", [asset])
+
+
+def test_release_lookup_failure_does_not_create_a_draft(monkeypatch):
+    def run(arguments, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert arguments[2] == "view"
+        return subprocess.CompletedProcess(arguments, 1, "", "HTTP 403: Forbidden")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(ValueError, match="Cannot establish whether the release exists"):
+        release.upload_assets("example/workspace-r", "1.0.0-rc.1", [])
 
 
 @pytest.mark.parametrize("severity, fixed, blocks", [("CRITICAL", "", True), ("HIGH", "2", True), ("MEDIUM", "2", False)])
@@ -233,6 +302,9 @@ def test_verification_reapplies_the_current_vulnerability_policy(tmp_path, monke
     "paths, expected",
     [
         (["README.md", "docs/workspace-tokens.md"], True),
+        (["docs/index.md", "docs/imgs/logo.png"], True),
+        (["mkdocs.yml"], False),
+        (["scripts/check_docs.py"], False),
         (["docs/fixtures/data.json"], False),
         ([".github/workflows/ci.yml"], False),
         (["workspace_api/views.py"], False),

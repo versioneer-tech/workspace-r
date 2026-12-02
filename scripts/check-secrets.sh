@@ -3,6 +3,7 @@
 
 set -euo pipefail
 
+root_dir="$(cd "$(dirname "$0")/.." && pwd)"
 scan_dir="$(mktemp -d)"
 trap 'rm -rf "$scan_dir"' EXIT
 
@@ -13,4 +14,4 @@ git ls-files -z | while IFS= read -r -d '' path; do
   fi
 done
 
-gitleaks dir --redact --no-banner "$scan_dir"
+"$root_dir/build/tools/gitleaks" dir --redact --no-banner "$scan_dir"

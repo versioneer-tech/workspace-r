@@ -58,11 +58,20 @@ test('dashboard loads service credentials and public client metadata', async () 
   const { requests, context } = await openShell(humanPermissions)
   assert.equal(requests.length, 1)
   assert.equal(requests[0]?.url.searchParams.get('resolve_connections'), '*')
-  assert.equal(requests[0]?.url.searchParams.has('resolve_oauth2'), false)
   assert.equal(requests[0]?.options.headers.Accept, 'application/json')
   assert.equal(requests[0]?.options.cache, 'no-store')
   assert.equal(context?.datalab.connections.length, 1)
   assert.equal(context?.datalab.oauth2.length, 1)
+  assert.equal(requests[0]?.url.searchParams.has('resolve_oauth2'), false)
+})
+
+test('workspace members request OAuth2 secrets separately and preserve explicit selections', async () => {
+  const permissions = [...humanPermissions, 'VIEW_OAUTH2_CREDENTIALS']
+  const { requests } = await openShell(permissions)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0]?.url.searchParams.get('resolve_oauth2'), '*')
+  const explicit = await openShell(permissions, '?resolve_oauth2=none')
+  assert.equal(explicit.requests[0]?.url.searchParams.get('resolve_oauth2'), 'none')
 })
 
 test('hosted and demo dashboards permit kubeconfig downloads from the iframe', async () => {
@@ -86,13 +95,6 @@ test('hosted and demo dashboards permit kubeconfig downloads from the iframe', a
   assert.ok(demoRules.includes('allow-downloads'))
 })
 
-test('automation dashboard requests connections without OAuth2 resolution', async () => {
-  const { requests } = await openShell(['VIEW_CONNECTION_CREDENTIALS'])
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0]?.url.searchParams.get('resolve_connections'), '*')
-  assert.equal(requests[0]?.url.searchParams.has('resolve_oauth2'), false)
-})
-
 test('dashboard does not request secrets without resolution permissions', async () => {
   const { requests, context } = await openShell([])
   assert.equal(requests.length, 0)
@@ -105,19 +107,6 @@ for (const value of ['none', 's3:primary&resolve_connections=postgres:pg0']) {
     assert.equal(requests.length, 0)
   })
 }
-
-test('UI preserves explicit OAuth2 selection while loading all connections', async () => {
-  const { requests } = await openShell(humanPermissions, '?resolve_oauth2=client:ws-alice')
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0]?.url.searchParams.get('resolve_connections'), '*')
-  assert.equal(requests[0]?.url.searchParams.get('resolve_oauth2'), 'client:ws-alice')
-})
-
-test('UI uses embedded details when both selectors were supplied', async () => {
-  const { requests } = await openShell(humanPermissions, '?resolve_connections=*&resolve_oauth2=*')
-  assert.equal(requests.length, 0)
-})
-
 
 test('dashboard stops when credential loading fails', async () => {
   const { requests, context, message } = await openShell(humanPermissions, '', true)

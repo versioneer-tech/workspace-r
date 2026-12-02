@@ -3,11 +3,11 @@ import type {WorkspaceStatus} from '@/types/workspace'
 export type UserPermission =
   | 'VIEW_BUCKETS'
   | 'VIEW_CONNECTION_CREDENTIALS'
+  | 'VIEW_OAUTH2_CREDENTIALS'
   | 'VIEW_MEMBERS'
   | 'VIEW_STORES'
   | 'VIEW_VCLUSTERS'
   | 'VIEW_VOLUMES'
-  | 'ISSUE_TOKENS'
   | 'MANAGE_BUCKETS'
   | 'MANAGE_MEMBERS'
   | 'MANAGE_STORES'
@@ -56,6 +56,8 @@ export interface OAuth2Connection {
   type: string
   ready: boolean
   issuer_url: string
+  credentials?: Record<string, string>
+  resolution_error?: string
 }
 
 export interface Store {

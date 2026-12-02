@@ -2,52 +2,62 @@
 
 ## Private reports
 
-Send vulnerability reports to **<oss@versioneer.at>**. Include the affected
-version or image digest, the impact, and steps to reproduce the problem with
-sample data. Send any available mitigation too. Keep exploit details out of
-public issues, and do not send live tokens, passwords, kubeconfigs, or user data.
+Send vulnerability reports to **<oss@versioneer.at>** with the affected version
+or image digest, impact, steps to reproduce with sample data, and any mitigation.
+Keep exploit details out of public issues. Do not send live tokens, passwords,
+kubeconfigs, or user data.
 
-Maintainers coordinate the fix and disclosure with the reporter. There is no
-published response deadline or list of additional supported release lines.
-The [release scan policy](#daily-release-scans) defines the versions checked
-automatically.
+Maintainers coordinate fixes and disclosure with the reporter.
+
+## Supported releases
+
+Security fixes target the latest stable release and the newest release
+candidate for a newer version. If no stable release exists, only the newest
+release candidate is supported. Release candidates are for evaluation.
+No additional release lines have extended support.
+
+Older releases and unreleased `main` builds are outside this support scope.
+Reports are still welcome. A manual scan of an older release does not extend
+its support; [daily release scans](#daily-release-scans) follow the scope above.
 
 ## Deployment boundary
 
 Place the API behind an OpenID Connect gateway and restrict backend access to
-that gateway. The gateway must validate incoming token signatures, algorithms,
-issuers, audience, expiry, and not-before times. The API trusts that validation:
-it decodes the claims, checks its audience, and maps roles.
+that gateway. For Bearer requests, the gateway must validate token signatures,
+algorithms, issuers, audience, expiry, and not-before times. The API trusts that
+validation: it decodes the claims, checks its audience, and maps roles.
 
-Use `AUTH_MODE=gateway` for deployment. `AUTH_MODE=no` gives a development
-identity and must stay local. Use TLS for the API and its service connections.
-Give its ServiceAccount only the [Kubernetes access](#cluster-access) it needs.
+Use `AUTH_MODE=gateway`, TLS for the API and service connections, and only the
+required [Kubernetes permissions](#cluster-access). `AUTH_MODE=no` gives a
+development identity and must stay local.
 
-[Permissions](docs/permissions.md) defines who can read each credential. The
-[token endpoint](docs/workspace-tokens.md#token-checks) validates issued tokens
-separately from the gateway's checks on incoming requests.
+[Permissions](docs/permissions.md) defines who can read each credential.
+S3 export resolution also verifies the caller token against the workspace's
+published issuer and signing keys. Login, issuance, exchange, renewal, and
+revocation go directly to Keycloak; the API does not hold login sessions.
 
 ## Provider configuration
 
 | Provider | Kubernetes resource |
 | --- | --- |
-| Provider Storage | `Storage`, `pkg.internal/v1beta1` |
+| Provider Storage | `Storage`, `versioneer.at/v1` |
 | Provider Datalab | `Datalab`, `versioneer.at/v1` |
 
 Install each provider's backing operators before enabling its features.
+Verify that its CRD serves the listed API version and that its Compositions
+reference that version. `GET /status` reports configuration switches, not CRD
+discovery or compatibility.
 
 ### Workspace environments
 
 Compositions must match the provider's resource type and API version. A
-Configuration override needs the label `storages.pkg.internal/name` for Storage
-or `datalabs.pkg.internal/name` for Datalab. A config can have both labels;
+Configuration override needs the label `storages.versioneer.at/name` for Storage
+or `datalabs.versioneer.at/name` for Datalab. A config can have both labels;
 the label values do not filter the choices.
 
-Creation sets `spec.crossplane.compositionRef.name` for each provider. An
-override also sets `spec.environmentName`; otherwise that field is omitted.
-Override names have at most 63 characters. The API validates both providers'
-choices before creating resources. See [workspace creation](docs/workspace-management.md#create-a-workspace)
-for the UI steps.
+An override sets `spec.environmentName` and has a name of at most 63 characters.
+The API validates both providers' choices before creating resources. See
+[workspace creation](docs/workspace-management.md#create-a-workspace) for the UI steps.
 
 Providers merge configs in this order: `default`, the composition's config,
 the selected override, then the workspace-named config. Later values replace
@@ -70,71 +80,82 @@ The API ServiceAccount needs these permissions:
 | MutatingAdmissionPolicies and MutatingAdmissionPolicyBindings in `admissionregistration.k8s.io` | Cluster | `get` |
 
 The last three rows let the API check volume binding cleanup. The provider
-creates and removes the binding resources; the API only reads them.
+creates and removes these resources; the API only reads them.
 
 ### Volume binding cleanup
 
 The API uses the Datalab resource version to reject concurrent binding changes
-and prevent duplicate volume or target reservations. When a binding is removed,
-it records the reservation in
-`workspace-api.versioneer.at/volume-binding-removals`. Keep that annotation
-until the API clears it during a successful rebind.
+and duplicate reservations. Removed bindings stay reserved in the annotation
+`workspace-api.versioneer.at/volume-binding-removals` until the API clears them
+on a successful rebind. Preserve this annotation in direct Datalab edits.
 
-Before it releases the reservation, the API requires all of the following:
+The API releases a reservation only after:
 
 - A successful `Synced` condition for the current Datalab generation.
 - No old binding Objects or host mount policies.
 - No host Pods that reference the published PVC.
 
 Missing status or failed reads keep the reservation. If rebinding is blocked,
-check provider reconciliation, remaining resources, host Pods, and the read
-permissions above. Direct Datalab edits must preserve these reservations; the
-provider also checks for duplicates during reconciliation.
+check reconciliation, remaining resources, host Pods, and the read permissions
+above. The provider also checks for duplicates during reconciliation.
 
-The [volume guide](docs/workspace-management.md#volumes) explains how users
-remove consumers and bindings, and the limits of `ReadWriteOnce`.
+See the [volume guide](docs/workspace-management.md#volumes) for removal steps
+and `ReadWriteOnce` limits.
 
 ### Identity provider and proxy dependencies
 
-Enable standard token exchange on the workspace OAuth client. Keep its default
-workspace role and service-account grants limited to `ws_api`. Allow `basic`,
-`profile`, and `email`, plus optional scopes for selected profiles. Exclude
-interactive privileges from exchange. The [token guide](docs/workspace-tokens.md)
-lists the request scopes and accepted claims.
+Enable device authorization, service accounts, and standard token exchange on
+the confidential workspace OAuth client. See the
+[access guide](docs/workspace-tokens.md) for human and agent flows.
+
+Grant both human groups and the service account all vcluster profiles, including
+cluster-admin, and all S3 exports. Keep human workspace roles off the service
+account. Both human roles can read the shared client secret, which permits token
+issuance for any assigned service-account profile. Give agents only selected
+access tokens.
+
+Configure an optional scope for each profile and `<workspace>:ws_api` for general
+service credentials. Default scopes and `:interactive` must not add profile roles
+or `ws_api` implicitly. Human workspace roles are for interactive login; omit
+them from agent tokens. Enforce roles, scopes, and audiences at issuance.
+To limit exchange to source-token scopes, enforce a client policy; scope
+selection alone does not impose this limit.
 
 Set the API audience, normally `workspace-api`, in `data.iam.extraAudiences`.
-The provider adds the workspace audience. Each audience must identify an enabled
-Keycloak client in the workspace realm.
+The provider adds the workspace audience. Each must identify an enabled Keycloak
+client in the workspace realm.
 
-Declare S3 exports in `spec.s3.exports` and configure platform S3 routing. The
-API expects the provider to publish the proxy endpoint and export profiles
-under `status.s3`, for example:
+Set token lifetimes and human session limits in Keycloak. Keep
+**Allow exchange token expiration after subject token expiration** off to cap
+exchanged access tokens at the source token's expiry. The provider client sets
+`allowRefreshTokenInStandardTokenExchange: NO`; keep renewal credentials with
+the human or trusted issuer.
 
-```yaml
-status:
-  s3:
-    endpoint: https://s3.example.org
-    ready: true
-    profiles:
-    - name: project-a
-      role: s3_project-a
-      scope: ws-alice:s3_project-a
-      accessKeyId: ws-alice.s3.project-a
-      bucket: project-a
-      ready: true
-```
+To end renewal on human logout, use online sessions. Offline grants can survive
+logout; the provider device helper requests `offline_access`. Review this
+request before claiming that logout ends renewal. See
+[Keycloak offline access](https://www.keycloak.org/docs/latest/server_admin/index.html#_offline-access).
 
-At least one export must be declared. See [S3 exports](docs/permissions.md#s3-exports)
-for the connection fields returned to callers.
+Vclusters and API export-token checks validate JWTs locally. They can accept
+issued tokens after logout, grant removal, or Keycloak revocation. Immediate
+rejection needs session or revocation checks on every access path; the current
+source does not establish this.
+See [token exchange revocation](https://www.keycloak.org/securing-apps/token-exchange#_revocation)
+and [revocation of self-contained tokens](https://www.rfc-editor.org/rfc/rfc7009.html#section-3).
+Static service credentials copied through `ws_api` need separate revocation or
+rotation.
 
-The provider assigns additional vcluster and S3 profile roles to workspace
-users and admins. It assigns built-in vcluster administration only to admins.
-Check the roles in issued login and exchange tokens when validating the
-Keycloak setup. Provider definitions alone do not confirm a running deployment;
-real user exchange and S3 traffic need integration checks.
+Declare S3 exports in `spec.s3.exports` and configure platform S3 routing.
+The provider must publish a ready `status.s3` endpoint and ready profiles with
+the declared name, role, scope, signing identifier, and virtual bucket. See the
+[S3 export fields](docs/permissions.md#s3-exports).
 
-Configure admin-only device and CLI login in the provider, Keycloak, and
-credential helper. This API does not enforce those login rules.
+Do not add anonymous login-route exceptions or log authorization headers,
+tokens, or credential responses. The API returns published kubeconfigs unchanged.
+
+After provider and API changes, verify token claims, selected profiles, expiry,
+logout, revocation, and service access. Source definitions do not prove deployed
+enforcement.
 
 ## Checks and release policy
 
@@ -147,9 +168,9 @@ assets, anonymous denial, and a workspace read with sample data.
 Check jobs have read permissions. Only publication jobs receive write access;
 untrusted pull request code does not receive publication credentials.
 
-The last public GitHub API check, on 2026-11-29, reported `main` as unprotected
-with no repository rulesets. Maintainers must configure required checks and
-signed commits, then verify rule scope, bypasses, and successful hosted runs.
+Require signed commits and the `required_checks` status on the default branch.
+Verify branch-rule scope, bypasses, and successful hosted runs; workflow
+definitions alone do not establish enforcement.
 
 ### Scan policy
 
@@ -159,12 +180,12 @@ Keep findings at every severity. Fail a scan for any of these conditions:
 - An unsupported runtime operating system.
 - A scanner error, missing inventory, or missing report.
 
-Report unfixed HIGH findings separately; they do not fail the scan. To accept
-one, record the owner, reason, mitigation, and review date in
+Report unfixed HIGH findings separately; they do not fail the scan. Record
+acceptance with an owner, reason, mitigation, and review date in
 [`scripts/vulnerability-exceptions.json`](scripts/vulnerability-exceptions.json).
-Match `Target`, `VulnerabilityID`, `PkgName`, and `InstalledVersion` from the
-report. Use `YYYY-MM-DD` for `review_date`. Incomplete or expired entries do
-not count as acceptance and cannot waive the blocking conditions above.
+Match the report's `Target`, `VulnerabilityID`, `PkgName`, and `InstalledVersion`.
+Use `YYYY-MM-DD` for `review_date`. Incomplete or expired entries do not count
+as acceptance. Exceptions cannot waive the blocking conditions above.
 Maintainers must assess and own blocking daily results.
 
 ### Coverage and retained files
@@ -182,23 +203,20 @@ candidates for seven days and scan records and CycloneDX JSON SBOMs for 90 days,
 including failed scans. Keep release inventories, the security manifest,
 source inputs, and scan records as release assets.
 
-Deployment services and their images are outside these scans, as are standalone
-CI lint and scan tools. Scanner matching can miss vendored or dynamically
-loaded components. CDN files have version and integrity pins; their npm
-inventory is checked separately. An SBOM lists components but does not check
-for vulnerabilities. Checksums identify content; build attestations and
-consumer verification of build origin are deferred.
+Deployment services and standalone CI tools are outside these scans. Scanners
+can miss vendored or dynamically loaded components. An SBOM does not replace
+a vulnerability scan, and checksums do not establish build origin.
 
 ### Daily release scans
 
 The Release security workflow checks the latest stable release and the newest
-RC for a newer version, or the newest RC when there is no stable release.
-It excludes drafts and older RCs. A manual run can select older published tags;
+RC for a newer version. With no stable release, it checks the newest RC.
+Drafts and older RCs are excluded. Manual runs accept older published tags;
 empty input uses the defaults, and unknown tags fail.
 
-Scans use the release's saved files, manifest commit, checksums, and immutable
-image digest. They do not rebuild or replace a release. Source scans on the
-default branch do not check older published images.
+Scans use saved release files, the manifest commit, checksums, and immutable
+image digest without rebuilding or replacing releases. Default-branch source
+scans do not check older published images.
 
 ## Dependency updates
 
@@ -206,8 +224,10 @@ Dependabot checks current image digests daily and Python, npm, Actions, and
 hooks weekly. Minor and patch updates are grouped; majors are separate.
 Review and test updates. Do not force audit fixes. Verify archive checksums
 when changing `scripts/tools.json`, and review the npm and Luigi CDN pins.
-The scoped esbuild override avoids an upstream binary with a vulnerable Go
-runtime; remove it when the upstream range selects a checked binary.
+The weekly Check tool updates workflow reports upstream versions for fixed
+tools that Dependabot does not manage; review its saved report before updating.
+The esbuild override avoids a binary with a vulnerable Go runtime; review
+whether it is still needed when updating the frontend build tools.
 
 ## Release procedure
 
@@ -224,13 +244,15 @@ runtime; remove it when the upstream range selects a checked binary.
    It verifies the registry digest and attaches the release files before
    publishing the draft. Prereleases do not update `latest`; older stable
    versions cannot move it backwards.
+6. Documentation publication follows artifact publication. It saves each tagged
+   version with mike; only the newest stable version sets `latest` and the
+   default page. Older stable releases and prereleases keep their versioned URL.
 
-Release runs are serialized. After a partial publication, keep the draft and
-the candidate and report artifact IDs. Retry with those same files. Never
-replace a tag with different bytes or rebuild that release. Complete the draft
-with the checked image; retry a failed stable-alias update from the same files.
-Hosted publication, serialization, recovery, and alias handling remain
-unverified.
+The release workflow uses a shared concurrency group. After a partial
+publication, keep the draft and the candidate and report artifact IDs. Retry
+with those same files; do not move the tag or rebuild that release. A workflow
+rerun uses the script at the tagged commit. If that script needs a fix, use
+the corrected publisher with the saved files, or release a new version.
 
 For a local candidate, use the planned version and source commit:
 
@@ -241,8 +263,12 @@ make candidate smoke-candidate security security-verify \
 
 Candidates need a clean worktree. `CANDIDATE_FLAGS=--allow-dirty` permits local
 checks but prevents publication. Keep each candidate directory until its
-checks finish.
+checks finish. Set `CANDIDATE_DIR` and `REPORTS_DIR` to keep separate local runs.
 
-Release source archives include the documentation for that version. There is
-no hosted versioned documentation or stable documentation alias. Follow
-[Contributing](CONTRIBUTING.md) for commit and contribution rules.
+Release source archives include the documentation for that version. A failed
+docs publication does not undo the artifacts; rerun that job from the same tag.
+
+Configure GitHub Pages to serve the root of `gh-pages`, with custom domain
+`workspace-r.versioneer.at`. The publication job writes the root CNAME. Configure
+DNS and verify the domain and HTTPS in Pages before directing users to the site.
+Local builds and workflow definitions do not verify those hosted settings.

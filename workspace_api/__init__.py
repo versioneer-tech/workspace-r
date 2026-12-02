@@ -111,7 +111,7 @@ async def auth_middleware(request: Request, call_next: Callable[[Request], Await
             "username": "Default",
             "is_admin": True,
             "workspaces": {
-                "*": set(ROLE_TO_PERMISSIONS["ws_admin"]) - {UserPermission.ISSUE_TOKENS},
+                "*": set(ROLE_TO_PERMISSIONS["ws_admin"]) - {UserPermission.VIEW_OAUTH2_CREDENTIALS},
             },
         }
         return await call_next(request)
@@ -143,7 +143,7 @@ async def auth_middleware(request: Request, call_next: Callable[[Request], Await
 
         request.state.access_token = token
         request.state.token_claims = payload
-        username = payload.get("preferred_username")
+        username = payload.get("preferred_username") or payload.get("sub")
 
         workspaces: dict[str, set[UserPermission]] = {}
         resource_access = payload.get("resource_access", {})
@@ -155,7 +155,9 @@ async def auth_middleware(request: Request, call_next: Callable[[Request], Await
             if resource == "workspace-api":
                 if "admin" in roles:
                     is_admin = True
-                    workspaces["*"] = set(ROLE_TO_PERMISSIONS["ws_admin"]) - {UserPermission.ISSUE_TOKENS}
+                    workspaces["*"] = set(ROLE_TO_PERMISSIONS["ws_admin"]) - {
+                        UserPermission.VIEW_OAUTH2_CREDENTIALS,
+                    }
                 continue
 
             if "ws_admin" in roles:
@@ -186,10 +188,6 @@ async def log_middle(request: Request, call_next: Callable[[Request], Awaitable[
     start_time = time.time()
 
     response = await call_next(request)
-
-    if request.url.path.endswith("/token"):
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Pragma"] = "no-cache"
 
     ignored_paths = ["/probe", "/metrics"]
     if request.url.path not in ignored_paths:

@@ -22,11 +22,11 @@ def _environment_resources() -> SimpleNamespace:
     environments: dict[str, dict[str, Any]] = {
         name: {"metadata": {"name": name, "labels": labels}, "data": {"internal_setting": "private-test-value"}}
         for name, labels in (
-            ("storage-minio", {"storages.pkg.internal/name": "minio"}),
-            ("storage-project", {"storages.pkg.internal/name": ""}),
-            ("datalab-educates", {"datalabs.pkg.internal/name": "datalab-educates"}),
-            ("datalab-project", {"datalabs.pkg.internal/name": ""}),
-            ("shared-project", {"storages.pkg.internal/name": "", "datalabs.pkg.internal/name": ""}),
+            ("storage-minio", {"storages.versioneer.at/name": "minio"}),
+            ("storage-project", {"storages.versioneer.at/name": ""}),
+            ("datalab-educates", {"datalabs.versioneer.at/name": "datalab-educates"}),
+            ("datalab-project", {"datalabs.versioneer.at/name": ""}),
+            ("shared-project", {"storages.versioneer.at/name": "", "datalabs.versioneer.at/name": ""}),
             ("unlabeled", {}),
         )
     }
@@ -36,8 +36,8 @@ def _environment_resources() -> SimpleNamespace:
             "spec": {"compositeTypeRef": {"apiVersion": api_version, "kind": kind}},
         }
         for name, backend, api_version, kind in (
-            ("storage-minio", "minio", views.API_STORAGE, views.KIND_STORAGE),
-            ("datalab-educates", "educates", views.API_DATALAB, views.KIND_DATALAB),
+            ("storage-minio", "minio", "versioneer.at/v1", views.KIND_STORAGE),
+            ("datalab-educates", "educates", "versioneer.at/v1", views.KIND_DATALAB),
         )
     }
     environment_api = mock.Mock()
@@ -201,6 +201,10 @@ def test_workspace_uses_selected_compositions_and_optional_overrides(
         (views.KIND_DATALAB, "datalab-educates", datalab_override),
     ):
         resource = setup.apis[kind].create.call_args.args[0]
+        assert resource["apiVersion"] == "versioneer.at/v1"
+        assert resource["metadata"]["labels"] == {
+            f"{kind.lower()}s.versioneer.at/backend": "minio" if kind == views.KIND_STORAGE else "educates"
+        }
         assert resource["spec"]["crossplane"]["compositionRef"] == {"name": composition}
         assert "annotations" not in resource["metadata"]
         if override:
@@ -219,7 +223,7 @@ def test_cloudferro_creation_keeps_the_selector_required_by_installed_scripts(cl
     response = client.post("/workspaces", json=payload, headers=headers())
     assert response.status_code == 201
     resource = setup.apis[views.KIND_STORAGE].create.call_args.args[0]
-    assert resource["metadata"]["labels"] == {"storages.pkg.internal/backend": "cloudferro"}
+    assert resource["metadata"]["labels"] == {"storages.versioneer.at/backend": "cloudferro"}
     assert resource["spec"]["crossplane"] == {
         "compositionRef": {"name": "regional-storage"},
         "compositionSelector": {"matchLabels": {"provider": "cloudferro"}},
@@ -280,7 +284,7 @@ def test_override_choices_use_each_provider_label_and_exclude_composition_defaul
 def test_override_names_match_provider_length_limit(client: TestClient, providers, length: int, expected: int) -> None:
     setup = providers("missing", "missing")
     name = "a" * length
-    setup.environments[name] = {"metadata": {"name": name, "labels": {"storages.pkg.internal/name": name}}}
+    setup.environments[name] = {"metadata": {"name": name, "labels": {"storages.versioneer.at/name": name}}}
     payload = _create_payload()
     payload["storage"]["environment_name"] = name
     response = client.post("/workspaces", json=payload, headers=headers())
@@ -293,16 +297,19 @@ def test_override_names_match_provider_length_limit(client: TestClient, provider
             api.create.assert_not_called()
 
 
-def test_composition_discovery_uses_provider_resource_type(client: TestClient, providers) -> None:
+@pytest.mark.parametrize("provider, composition", [("storage", "storage-minio"), ("datalab", "datalab-educates")])
+@pytest.mark.parametrize("api_version", ["example.org/v1", "versioneer.at/v99"])
+def test_composition_discovery_uses_provider_resource_type(
+    client: TestClient, providers, provider: str, composition: str, api_version: str
+) -> None:
     setup = providers("missing", "missing")
-    setup.compositions["old-datalab"] = deepcopy(setup.compositions["datalab-educates"])
-    setup.compositions["old-datalab"]["metadata"]["name"] = "old-datalab"
-    setup.compositions["old-datalab"]["spec"]["compositeTypeRef"]["apiVersion"] = "pkg.internal/v1beta1"
-    for provider, expected in (("storage", ["storage-minio"]), ("datalab", ["datalab-educates"])):
-        response = client.get("/compositions", params={"provider": provider}, headers=headers())
-        assert response.status_code == 200
-        assert response.json() == {"available": True, "compositions": expected}
-        assert response.headers["cache-control"] == "no-store"
+    setup.compositions["unrelated-composition"] = deepcopy(setup.compositions[composition])
+    setup.compositions["unrelated-composition"]["metadata"]["name"] = "unrelated-composition"
+    setup.compositions["unrelated-composition"]["spec"]["compositeTypeRef"]["apiVersion"] = api_version
+    response = client.get("/compositions", params={"provider": provider}, headers=headers())
+    assert response.status_code == 200
+    assert response.json() == {"available": True, "compositions": [composition]}
+    assert response.headers["cache-control"] == "no-store"
 
 
 def test_environment_listing_reports_missing_cluster_permissions(client: TestClient, providers) -> None:

@@ -56,6 +56,7 @@
         let resolveDetails = false;
         for (const [parameter, permission] of [
           ['resolve_connections', 'VIEW_CONNECTION_CREDENTIALS'],
+          ['resolve_oauth2', 'VIEW_OAUTH2_CREDENTIALS'],
         ]) {
           if (permissions.includes(permission) && !apiUrl.searchParams.has(parameter)) {
             apiUrl.searchParams.set(parameter, '*');

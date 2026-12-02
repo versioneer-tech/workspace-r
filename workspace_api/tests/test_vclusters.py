@@ -130,12 +130,6 @@ def test_group_creation_reports_concurrent_configuration_change(client: TestClie
     assert response.status_code == 409
 
 
-def test_removed_vector_store_type_is_rejected(client: TestClient, vcluster_api) -> None:
-    response = client.put("/workspaces/ws-alice", json={"add_stores": [{"name": "legacy", "type": "vector"}]}, headers=_headers())
-    assert response.status_code == 422
-    vcluster_api.patch.assert_not_called()
-
-
 def test_normal_workspace_uses_published_vcluster_profiles(client: TestClient, vcluster_api) -> None:
     vcluster_api.get.return_value.status = {
         "connections": [

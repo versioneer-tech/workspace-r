@@ -31,12 +31,12 @@ class BucketLifecycleRuleMode(enum.StrEnum):
 
 class UserPermission(enum.StrEnum):
     VIEW_CONNECTION_CREDENTIALS = "VIEW_CONNECTION_CREDENTIALS"
+    VIEW_OAUTH2_CREDENTIALS = "VIEW_OAUTH2_CREDENTIALS"
     VIEW_MEMBERS = "VIEW_MEMBERS"
     VIEW_BUCKETS = "VIEW_BUCKETS"
     VIEW_STORES = "VIEW_STORES"
     VIEW_VCLUSTERS = "VIEW_VCLUSTERS"
     VIEW_VOLUMES = "VIEW_VOLUMES"
-    ISSUE_TOKENS = "ISSUE_TOKENS"
     MANAGE_MEMBERS = "MANAGE_MEMBERS"
     MANAGE_BUCKETS = "MANAGE_BUCKETS"
     MANAGE_STORES = "MANAGE_STORES"
@@ -56,6 +56,7 @@ RESOURCE_NAME_ERROR = "Use 1-30 lowercase letters, digits, or hyphens; start and
 ROLE_TO_PERMISSIONS: dict[str, set[UserPermission]] = {
     "ws_access": {
         UserPermission.VIEW_CONNECTION_CREDENTIALS,
+        UserPermission.VIEW_OAUTH2_CREDENTIALS,
         UserPermission.VIEW_MEMBERS,
         UserPermission.VIEW_BUCKETS,
         UserPermission.VIEW_STORES,
@@ -67,12 +68,12 @@ ROLE_TO_PERMISSIONS: dict[str, set[UserPermission]] = {
     },
     "ws_admin": {
         UserPermission.VIEW_CONNECTION_CREDENTIALS,
+        UserPermission.VIEW_OAUTH2_CREDENTIALS,
         UserPermission.VIEW_MEMBERS,
         UserPermission.VIEW_BUCKETS,
         UserPermission.VIEW_STORES,
         UserPermission.VIEW_VCLUSTERS,
         UserPermission.VIEW_VOLUMES,
-        UserPermission.ISSUE_TOKENS,
         UserPermission.MANAGE_MEMBERS,
         UserPermission.MANAGE_BUCKETS,
         UserPermission.MANAGE_STORES,
@@ -213,19 +214,12 @@ class Connection(CredentialReference):
     expiration: datetime | None = Field(None, description="Expiration of proxy session credentials (UTC, RFC3339).")
 
 
-class OAuth2Connection(BaseModel):
-    """Public OAuth2 client metadata. Client secrets remain on the server."""
+class OAuth2Connection(CredentialReference):
+    """OAuth2 metadata with optional credentials for workspace members."""
 
     name: str = Field(..., description="Public OAuth2 client ID.")
-    type: str
-    ready: bool
+    secret_ref: ConnectionSecretRef | None = Field(None, exclude=True, repr=False)
     issuer_url: str
-
-
-class OAuth2Client(OAuth2Connection):
-    """Server-side client reference for token requests."""
-
-    secret_ref: ConnectionSecretRef = Field(exclude=True, repr=False)
 
 
 class Store(BaseModel):
@@ -776,27 +770,3 @@ class WorkspaceListItem(BaseModel):
     @classmethod
     def _strip_required(cls, v: Any) -> str:
         return _strip_required_string(v)
-
-
-class WorkspaceToken(BaseModel):
-    """OAuth access token for workspace services and selected virtual API profiles."""
-
-    model_config = ConfigDict(json_schema_extra={"description": "Workspace OAuth access token response."})
-
-    access_token: str = Field(..., repr=False, description="Bearer access token issued by the configured authorization server.")
-    token_type: str = Field("Bearer", description="OAuth token type.")
-    expires_in: int | None = Field(None, ge=0, description="Token lifetime in seconds, when supplied by the issuer.")
-    scope: str | None = Field(None, description="Granted scope, when supplied by the issuer.")
-
-    @field_validator("access_token", "token_type", mode="before")
-    @classmethod
-    def _strip_required(cls, v: Any) -> str:
-        return _strip_required_string(v)
-
-    @field_validator("scope", mode="before")
-    @classmethod
-    def _strip_optional(cls, v: Any) -> str | None:
-        if v is None:
-            return None
-        v2 = str(v).strip()
-        return v2 or None
