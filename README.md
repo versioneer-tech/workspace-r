@@ -36,8 +36,9 @@ provider and authentication boundaries.
 ### Setup
 
 Use the Python and uv versions in the [Dockerfile](Dockerfile), plus Git, Make,
-and Docker. Docker supplies the pinned check and build environments. For local
-UI development, also install Node.js from the Dockerfile and rsync.
+and Docker. Docker supplies the pinned check and build environments. Local UI
+development and candidate scans also need Node.js/npm from the Dockerfile.
+Install rsync for local UI builds.
 Install dependencies and Git hooks from the repository root:
 
 ```bash

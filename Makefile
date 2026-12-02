@@ -28,8 +28,8 @@ check-runtime:
 
 candidate:
 	docker build --pull --no-cache-filter runtime-base --build-arg VERSION=$(VERSION) --label org.opencontainers.image.revision=$(SOURCE_COMMIT) -t test-workspace-r:candidate .
-	docker build --pull --no-cache-filter api-test --target api-test --build-arg VERSION=$(VERSION) -t test-workspace-r:api-checks .
-	docker build --pull --no-cache-filter ui-test --target ui-test -t test-workspace-r:ui-checks .
+	docker build --pull --no-cache-filter api-base,api-test-deps,api-test --target api-test --build-arg VERSION=$(VERSION) -t test-workspace-r:api-checks .
+	docker build --pull --no-cache-filter ui-deps,ui-source,ui-test --target ui-test -t test-workspace-r:ui-checks .
 	$(UV) run --locked python -m scripts.security prepare --candidate $(CANDIDATE_DIR) --version $(VERSION) --commit $(SOURCE_COMMIT) $(CANDIDATE_FLAGS)
 
 smoke-candidate:

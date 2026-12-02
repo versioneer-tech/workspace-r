@@ -189,9 +189,9 @@ esbuild override when updating frontend build tools.
 
 ## Release procedure
 
-1. Prepare release notes with changes, fixes, dependencies, known issues, and
-   deployment requirements. Merge with signed commits and wait for selected
-   checks to pass.
+1. Prepare the changelog and release notes with changes, fixes, dependencies,
+   known issues, and deployment requirements. Merge with signed commits and
+   wait for selected checks to pass.
 2. From a clean checkout, create and push an unsigned tag with Git:
    `git -c tag.gpgSign=false tag <version> <commit>`. Tags use `1.2.3` or
    `1.2.3-rc.1`; alpha and beta tags are also accepted.
