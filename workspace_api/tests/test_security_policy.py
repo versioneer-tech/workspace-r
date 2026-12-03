@@ -261,7 +261,54 @@ def test_image_acceptance_cannot_waive_os_support_or_secrets(tmp_path, exception
     assert bool(deferred) is accepted
 
 
-def test_image_acceptance_is_retained_and_rechecked_during_publication(tmp_path, monkeypatch, exception_policy):
+@pytest.fixture
+def external_source(tmp_path):
+    source = tmp_path / "source"
+    root = Path(__file__).resolve().parents[2]
+    for name in (
+        "scripts/external/package.json",
+        "scripts/external/package-lock.json",
+        "scripts/external/components.json",
+        "workspace_ui/luigi-shell/ui.html",
+        "workspace_ui/luigi-shell/standalone/index.html",
+    ):
+        target = source / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((root / name).read_bytes())
+    return source
+
+
+@pytest.mark.parametrize("kind", ["missing", "unexpected", "component", "version", "sha384", "lock", "runtime"])
+def test_external_inventory_rejects_mismatches_with_useful_details(external_source, kind):
+    security.check_external_components(external_source)
+    path = external_source / "scripts/external/components.json"
+    records = json.loads(path.read_text())
+    url = records[0]["url"]
+    expected = url
+    if kind == "missing":
+        records.pop(0)
+    elif kind == "unexpected":
+        expected = "https://example.test/unexpected.js"
+        records.append({**records[0], "url": expected})
+    elif kind == "lock":
+        path = external_source / "scripts/external/package-lock.json"
+        lock = json.loads(path.read_text())
+        lock["packages"]["node_modules/@luigi-project/core"]["version"] = "0.0.0"
+        security.write_json(path, lock)
+        expected = "@luigi-project/core"
+    elif kind == "runtime":
+        shell = external_source / "workspace_ui/luigi-shell/ui.html"
+        shell.write_text(shell.read_text().replace(url, "https://example.test/other.css"))
+    else:
+        records[0][kind] = "invalid"
+    if kind != "lock":
+        security.write_json(path, records)
+    with pytest.raises(ValueError) as error:
+        security.check_external_components(external_source)
+    assert expected in str(error.value)
+
+
+def test_image_acceptance_is_retained_and_rechecked_during_publication(tmp_path, monkeypatch, exception_policy, external_source):
     monkeypatch.setattr(security, "ROOT", tmp_path)
     candidate, reports = tmp_path / "candidate", tmp_path / "reports"
     manifest = {
@@ -271,10 +318,8 @@ def test_image_acceptance_is_retained_and_rechecked_during_publication(tmp_path,
         "coverage_limits": [],
     }
     security.write_json(candidate / "security-manifest.json", manifest)
-    source = tmp_path / "source"
-    security.write_json(source / "scripts/external/components.json", [])
-    for directory in ("workspace_ui/management", "scripts/external"):
-        security.write_json(source / directory / "package-lock.json", {"packages": {}})
+    source = external_source
+    security.write_json(source / "workspace_ui/management/package-lock.json", {"packages": {}})
     entry = exception_policy["exceptions"][0]
     (source / "Dockerfile").write_text(
         f"FROM {entry['image']} AS ui-deps\n"
@@ -334,6 +379,40 @@ def test_scan_failure_reports_the_cause_and_preserves_the_failed_record(tmp_path
     summary = json.loads((reports / "scan-summary.json").read_text())
     assert summary["passed"] is False
     assert summary["errors"] == ["Candidate checksum does not match: workspace-r.tar"]
+
+
+@pytest.mark.parametrize("failure", ["scanner", "inventory", "sbom", "external"])
+def test_scan_failures_retain_reports_and_block_publication(tmp_path, monkeypatch, external_source, failure):
+    candidate, reports = tmp_path / "candidate", tmp_path / "reports"
+    manifest = {"commit": "a" * 40, "image_digest": "sha256:" + "b" * 64, "build_images": {}, "coverage_limits": []}
+    security.write_json(candidate / "security-manifest.json", manifest)
+    if failure == "external":
+        security.write_json(external_source / "scripts/external/components.json", [])
+    with tarfile.open(candidate / "source.tar.gz", "w:gz") as bundle:
+        for path in external_source.rglob("*"):
+            if path.is_file():
+                bundle.add(path, arcname=str(path.relative_to(external_source)))
+    monkeypatch.setattr(security, "verify", lambda _candidate: manifest)
+    monkeypatch.setattr(security, "load_vulnerability_exceptions", dict)
+    monkeypatch.setattr(security, "tool_versions", lambda *_args: None)
+
+    def run(arguments, **_kwargs: object) -> None:
+        output = Path(arguments[arguments.index("--output") + 1])
+        if failure == "scanner" or "convert" in arguments:
+            raise subprocess.CalledProcessError(1, [str(argument) for argument in arguments])
+        report = {} if failure == "inventory" else {"Metadata": {"OS": {"Family": "alpine"}}, "Results": [{"Packages": [{"Name": "test"}]}]}
+        security.write_json(output, report)
+
+    monkeypatch.setattr(security, "run", run)
+    with pytest.raises(ValueError, match="Candidate security policy failed"):
+        security.scan(candidate, reports)
+    summary = json.loads((reports / "scan-summary.json").read_text())
+    assert summary["passed"] is False
+    assert summary["errors"]
+    if failure in {"inventory", "sbom"}:
+        assert summary["files"]["image.json"] == security.checksum(reports / "image.json")
+    with pytest.raises(ValueError, match="complete passing scan record"):
+        security.verify_reports(candidate, reports, manifest)
 
 
 @pytest.mark.parametrize("name", ["image", "build-image-0", "source"])
@@ -403,15 +482,17 @@ def test_dirty_candidate_cannot_be_published(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("severity, blocks", [("CRITICAL", True), ("HIGH", False)])
-def test_verification_reapplies_the_current_vulnerability_policy(tmp_path, monkeypatch, exception_policy, severity, blocks):
+def test_verification_reapplies_the_current_vulnerability_policy(
+    tmp_path, monkeypatch, exception_policy, severity, blocks, external_source
+):
     candidate, reports = tmp_path / "candidate", tmp_path / "reports"
     candidate.mkdir()
-    source = tmp_path / "source"
-    for directory in ("workspace_ui/management", "scripts/external"):
-        security.write_json(source / directory / "package-lock.json", {"packages": {}})
+    source = external_source
+    security.write_json(source / "workspace_ui/management/package-lock.json", {"packages": {}})
     with tarfile.open(candidate / "source.tar.gz", "w:gz") as bundle:
-        for path in source.rglob("package-lock.json"):
-            bundle.add(path, arcname=str(path.relative_to(source)))
+        for path in source.rglob("*"):
+            if path.is_file():
+                bundle.add(path, arcname=str(path.relative_to(source)))
     manifest = {"build_images": security.BUILD_IMAGES}
     security.write_json(candidate / "security-manifest.json", manifest)
     identity = {"Target": "runtime", "VulnerabilityID": "CVE-test", "PkgName": "package", "InstalledVersion": "1"}

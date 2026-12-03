@@ -78,16 +78,32 @@ def check_external_components(source: Path) -> None:
     version = package["dependencies"]["@luigi-project/core"]
     records = json.loads((directory / "components.json").read_text())
     expected = {f"https://cdn.jsdelivr.net/npm/@luigi-project/core@{version}/luigi.{extension}" for extension in ("css", "js")}
-    if lock["packages"]["node_modules/@luigi-project/core"]["version"] != version or {record["url"] for record in records} != expected:
-        message = "External component lock and runtime inventory differ"
+    actual = {record["url"] for record in records}
+    differences = {"missing": sorted(expected - actual), "unexpected": sorted(actual - expected)}
+    if any(differences.values()):
+        detail = "; ".join(f"{kind}: {', '.join(values)}" for kind, values in differences.items() if values)
+        message = f"External component inventory differs ({detail})"
+        raise ValueError(message)
+    if len(records) != len(expected):
+        message = "External component inventory has duplicate URLs"
+        raise ValueError(message)
+    if (
+        lock["packages"]["node_modules/@luigi-project/core"]["version"] != version
+        or lock["packages"][""]["dependencies"] != package["dependencies"]
+    ):
+        message = f"External component lock does not match @luigi-project/core {version}"
         raise ValueError(message)
     for record in records:
-        if record["version"] != version or not re.fullmatch(r"sha384-[A-Za-z0-9+/]{64}", record["sha384"]):
-            message = "External component version or integrity hash is invalid"
+        if (
+            record["component"] != "@luigi-project/core"
+            or record["version"] != version
+            or not re.fullmatch(r"sha384-[A-Za-z0-9+/]{64}", record["sha384"])
+        ):
+            message = f"External component identity or integrity hash is invalid: {record['url']}"
             raise ValueError(message)
         for name in ("workspace_ui/luigi-shell/ui.html", "workspace_ui/luigi-shell/standalone/index.html"):
             if f'{record["url"]}" integrity="{record["sha384"]}" crossorigin="anonymous"' not in (source / name).read_text():
-                message = "Runtime CDN reference does not match the scanned inventory"
+                message = f"Runtime CDN reference does not match the scanned inventory: {name}: {record['url']}"
                 raise ValueError(message)
 
 
@@ -204,6 +220,7 @@ def verify_reports(candidate: Path, reports: Path, manifest: dict[str, Any]) -> 
     with tempfile.TemporaryDirectory(prefix="workspace-r-verify-") as temporary:
         source = Path(temporary)
         unpack(candidate / "source.tar.gz", source)
+        check_external_components(source)
         build_inputs = ui_build_inputs(source) if exceptions else {}
         for name in names:
             report = json.loads((reports / f"{name}.json").read_text())
@@ -377,6 +394,7 @@ def scan(candidate: Path, reports: Path) -> None:
         with tempfile.TemporaryDirectory(prefix="workspace-r-scan-") as temporary:
             source = Path(temporary)
             unpack(candidate / "source.tar.gz", source)
+            check_external_components(source)
             exception_path = ROOT / "scripts/vulnerability-exceptions.json"
             exceptions = load_vulnerability_exceptions()
             build_inputs = ui_build_inputs(source) if exceptions else {}

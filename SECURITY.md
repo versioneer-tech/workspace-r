@@ -180,12 +180,22 @@ immutable image digest without rebuilding or replacing releases.
 
 ## Dependency updates
 
-[Dependabot](.github/dependabot.yml) checks image digests daily and Python, npm,
-Actions, and hooks weekly. Routine minor/patch updates are grouped; majors are
-separate. Review and test updates; do not force audit fixes. Verify checksums
+[Dependabot](.github/dependabot.yml) checks images daily and Python, npm,
+Actions, and hooks monthly. Routine minor/patch updates are grouped; majors are
+separate. Python 3.12 and Node 22, including Node types, stay within the declared
+application support ranges. Review and test updates; do not force audit fixes. Verify checksums
 when changing [fixed tools](scripts/tools.json), and review npm and Luigi pins.
 The weekly tool workflow reports inputs outside Dependabot's scope. Review the
 esbuild override when updating frontend build tools.
+
+Digest-only updates stay in separate PRs because Dependabot's
+[group filters](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#update-types-groups)
+support only SemVer levels. The daily [image report](.github/workflows/image-updates.yml)
+compares all pinned build and hook image tags with their current digests.
+Coordinate hook revision, version label, and container pins when updating hooks.
+Supported security updates run when vulnerability alerts arrive, independent of
+the monthly version schedule. Docker and pre-commit have no security-update PR
+coverage; daily image reports and release scans remain required.
 
 ## Release procedure
 
@@ -211,7 +221,9 @@ smoke-tests, and scans the versioned candidate. Publication retrieves the
 candidate and reports by artifact ID, checks their identity and contents,
 and publishes the saved image without rebuilding. It verifies the registry
 digest and attaches release notes, source, SBOMs, and scan records. Versioned
-documentation follows artifacts. Prereleases do not advance `latest`; version
+documentation follows artifacts. `required_publication` checks every required
+job and accepts skipped full tests only after successful CI-reuse selection.
+Prereleases do not advance `latest`; version
 checks prevent older stable releases from moving aliases backward.
 
 Publication is serialized. After a partial publication, retain the draft and

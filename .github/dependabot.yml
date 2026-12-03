@@ -3,55 +3,72 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule:
-      interval: daily
+      interval: cron
+      cronjob: '0 5 * * *'
     groups:
       container-images:
+        applies-to: version-updates
         patterns: [python, node, "ghcr.io/astral-sh/uv"]
+        # Digest-only changes and majors stay in separate pull requests.
+        update-types: [minor, patch]
     ignore:
+      # Match the supported Python range in pyproject.toml.
       - dependency-name: python
         update-types: [version-update:semver-major, version-update:semver-minor]
+      # Match the frontend Node.js engine range.
       - dependency-name: node
         update-types: [version-update:semver-major]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       actions-minor-patch:
+        applies-to: version-updates
         patterns: ["*"]
         update-types: [minor, patch]
 
   - package-ecosystem: uv
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       python-dependencies:
+        applies-to: version-updates
+        patterns: ["*"]
         update-types: [minor, patch]
 
   - package-ecosystem: npm
     directory: /workspace_ui/management
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       frontend-dependencies:
+        applies-to: version-updates
+        patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      # Keep Node.js types within the supported runtime major.
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: npm
     directory: /scripts/external
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       external-minor-patch:
+        applies-to: version-updates
         patterns: ["*"]
         update-types: [minor, patch]
 
   - package-ecosystem: pre-commit
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       hooks-minor-patch:
+        applies-to: version-updates
         patterns: ["*"]
         update-types: [minor, patch]

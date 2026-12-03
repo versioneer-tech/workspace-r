@@ -45,7 +45,7 @@ jobs:
   verify_release_commit:
     needs: [select_release_checks, full_tests]
     if: >-
-      always() && needs.select_release_checks.result == 'success' &&
+      !cancelled() && needs.select_release_checks.result == 'success' &&
       ((needs.select_release_checks.outputs.run_full_ci == 'true' && needs.full_tests.result == 'success') ||
        (needs.select_release_checks.outputs.run_full_ci == 'false' && needs.full_tests.result == 'skipped'))
     runs-on: ubuntu-24.04
@@ -128,3 +128,30 @@ jobs:
           git config user.name 'Versioneer releases'
           git config user.email 'oss@versioneer.at'
           build/tools/uv run --locked python -m scripts.publish_docs --tag "$VERSION"
+
+  required_publication:
+    needs: [select_release_checks, full_tests, verify_release_commit, candidate, publish, documentation]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require complete publication
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          needs = json.loads(os.environ['RESULTS'])
+          required = {'select_release_checks', 'full_tests', 'verify_release_commit',
+                      'candidate', 'publish', 'documentation'}
+          if set(needs) != required:
+              raise SystemExit('Publication job set is incomplete or unexpected')
+          selection = needs['select_release_checks'].get('outputs', {}).get('run_full_ci')
+          if not isinstance(selection, str) or selection not in {'true', 'false'}:
+              raise SystemExit('Invalid full CI selection')
+          for name, job in needs.items():
+              expected = 'skipped' if name == 'full_tests' and selection == 'false' else 'success'
+              if job.get('result') != expected:
+                  raise SystemExit(f'{name}: expected {expected}, got {job.get("result", "missing")}')
+          PY

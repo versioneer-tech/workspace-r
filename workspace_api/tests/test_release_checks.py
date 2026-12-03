@@ -1,16 +1,110 @@
 # Copyright 2026, EOX (https://eox.at) and Versioneer (https://versioneer.at)
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+import subprocess
 from collections.abc import Iterator
+from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Never
 
 import pytest
+import yaml
 
 from scripts import release_checks
 
 COMMIT = "a" * 40
 FULL_JOBS = {"changes", "documentation", "candidate / candidate", "required_checks"}
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("selection", ["true", "false"])
+def test_publication_gate_requires_every_selected_result(selection):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/tag.yaml").read_text())
+    gate = workflow["jobs"]["required_publication"]
+    required = {"select_release_checks", "full_tests", "verify_release_commit", "candidate", "publish", "documentation"}
+    assert set(gate["needs"]) == required
+    assert set(workflow["jobs"]) == required | {"required_publication"}
+    assert gate["if"] == "always()"
+    assert 0 < gate["timeout-minutes"] <= 5
+    assert gate["permissions"] == {}
+    results = {job: {"result": "success"} for job in required}
+    results["select_release_checks"]["outputs"] = {"run_full_ci": selection}
+    results["full_tests"]["result"] = "success" if selection == "true" else "skipped"
+    cases = [("complete publication", results, True)]
+    for job in required:
+        for state in ("failure", "cancelled", "skipped", "success", "unknown", "", None):
+            if state == results[job]["result"]:
+                continue
+            changed = deepcopy(results)
+            changed[job]["result"] = state
+            cases.append((f"{job}={state}", changed, False))
+        changed = deepcopy(results)
+        del changed[job]
+        cases.append((f"missing {job}", changed, False))
+    for invalid in (None, "", "unexpected", True, False):
+        changed = deepcopy(results)
+        changed["select_release_checks"]["outputs"] = {"run_full_ci": invalid}
+        cases.append((f"selection={invalid}", changed, False))
+    changed = deepcopy(results)
+    del changed["select_release_checks"]["outputs"]
+    cases.append(("missing outputs", changed, False))
+    changed = deepcopy(results)
+    changed["publish"] = {}
+    cases.append(("missing result", changed, False))
+    changed = deepcopy(results)
+    changed["unexpected_job"] = {"result": "success"}
+    cases.append(("unexpected job", changed, False))
+    for name, value, allowed in cases:
+        result = subprocess.run(  # noqa: S603 - Execute the checked workflow with synthetic job results.
+            ["/bin/sh", "-c", gate["steps"][0]["run"]],
+            env={"PATH": "/usr/local/bin:/usr/bin:/bin", "RESULTS": json.dumps(value)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (result.returncode == 0) == allowed, (name, result.stderr)
+
+
+def test_release_jobs_handle_optional_skips_and_cancellation():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/tag.yaml").read_text())["jobs"]
+    prerequisites = {
+        "verify_release_commit": ["select_release_checks", "full_tests"],
+        "candidate": ["verify_release_commit"],
+        "publish": ["verify_release_commit", "candidate"],
+        "documentation": ["publish"],
+    }
+    for name, required in prerequisites.items():
+        job = jobs[name]
+        assert job["needs"] == (required[0] if len(required) == 1 else required)
+        assert "!cancelled()" in job["if"]
+        for prerequisite in required:
+            assert f"needs.{prerequisite}.result == 'success'" in job["if"]
+    verify = jobs["verify_release_commit"]["if"]
+    assert "needs.select_release_checks.outputs.run_full_ci == 'true' && needs.full_tests.result == 'success'" in verify
+    assert "needs.select_release_checks.outputs.run_full_ci == 'false' && needs.full_tests.result == 'skipped'" in verify
+
+
+def test_reusable_candidate_requires_build_smoke_scan_and_retained_reports():
+    caller = yaml.safe_load((ROOT / ".github/workflows/tag.yaml").read_text())["jobs"]["candidate"]
+    assert caller["uses"] == "./.github/workflows/candidate.yml"
+    candidate = yaml.safe_load((ROOT / ".github/workflows/candidate.yml").read_text())["jobs"]["candidate"]
+    assert not candidate.get("continue-on-error", False)
+    assert "if" not in candidate
+    steps = candidate["steps"]
+    commands = [step for step in steps if "run" in step]
+    assert [step["run"] for step in commands] == ["make ci-setup", "make candidate smoke-candidate", "make security security-verify"]
+    for step in commands:
+        assert "if" not in step
+        assert "shell" not in step
+        assert not step.get("continue-on-error", False)
+    reports = next(step for step in steps if step.get("id") == "reports")
+    assert reports["if"] == "always()"
+    assert not reports.get("continue-on-error", False)
+    assert steps.index(reports) > steps.index(commands[-1])
+    assert reports["with"]["retention-days"] == 90
+    assert reports["with"]["if-no-files-found"] == "error"
 
 
 @pytest.fixture
