@@ -150,7 +150,7 @@ until a workload starts; a binding alone does not confirm that a Pod has mounted
 Before selecting **Remove binding**, stop and remove the Pods that use the
 volume. Removal keeps the host volume. The volume and its old target PVC name
 stay reserved until cleanup finishes. If they remain unavailable, ask your
-platform admin to check [binding cleanup](https://github.com/versioneer-tech/workspace-r/blob/main/SECURITY.md#volume-binding-cleanup).
+platform admin to check [binding cleanup](operations.md#volume-binding-cleanup).
 
 Volumes use `ReadWriteOnce`, which permits multiple Pods on the same node.
 One binding does not enforce a single consuming Pod.

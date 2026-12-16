@@ -81,6 +81,27 @@ def test_list_workspaces_reads_both_providers_and_actual_role_grants(client, mon
     assert response.json() == [{"name": name, "url": f"http://testserver/workspaces/{name}"} for name in names]
 
 
+@pytest.mark.parametrize("accept", ["application/json", "text/html"])
+@pytest.mark.parametrize(
+    "pattern, expected_names",
+    [
+        (r"^s-[a-z0-9]([-a-z0-9]*[a-z0-9])?$", ["s-alice", "s-bob"]),
+        (r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", ["example", "s-alice", "s-bob", "storage-example"]),
+    ],
+)
+def test_list_workspaces_omits_names_rejected_by_workspace_routes(client, monkeypatch, ui_templates, accept, pattern, expected_names):
+    monkeypatch.setattr(views, "WORKSPACE_NAME_PATTERN", pattern)
+    storage = mock.Mock(get=mock.Mock(return_value=_storage_list("s-alice", "storage-example")))
+    datalab = mock.Mock(get=mock.Mock(return_value=_storage_list("s-bob", "example", "s-invalid.")))
+    monkeypatch.setattr(views, "_res_optional", lambda _api, kind: storage if kind == views.KIND_STORAGE else datalab)
+
+    response = client.get("/workspaces", headers={"Authorization": f"Bearer {_dev_token()}", "Accept": accept})
+
+    assert response.status_code == HTTPStatus.OK
+    workspaces = _overview_data(response.text)["workspaces"] if accept == "text/html" else response.json()
+    assert [workspace["name"] for workspace in workspaces] == expected_names
+
+
 def test_list_workspaces_html_uses_current_provider_metadata(client, monkeypatch, ui_templates):
     resource = mock.Mock(get=mock.Mock(return_value=_storage_list("ws-alice")))
     monkeypatch.setattr(views, "_res_optional", lambda *_args: resource)

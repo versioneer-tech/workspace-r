@@ -118,7 +118,7 @@ and expose port 8181.
 `GET /status` reports API health and enabled provider features.
 
 Configure Keycloak roles, optional scopes, and token lifetimes as described in
-[Security](SECURITY.md#identity-provider-and-proxy-dependencies).
+[operator requirements](docs/operations.md#identity-provider-and-proxy-dependencies).
 
 ### Checks
 
@@ -159,7 +159,7 @@ SBOMs, and scan records in `build/security`. It needs Docker, registry access,
 and current vulnerability data.
 
 See the [CI and scan policy](SECURITY.md#checks-and-release-policy),
-[release procedure](SECURITY.md#release-procedure), and
+[release procedure](CONTRIBUTING.md#release-procedure), and
 [contribution guide](CONTRIBUTING.md).
 
 ## Security

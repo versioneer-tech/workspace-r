@@ -45,7 +45,11 @@ def select(items: list[dict[str, Any]], requested: list[str]) -> list[str]:
     stable = [tag for tag, item in published.items() if not item["prerelease"] and "-" not in tag]
     latest = max(stable, key=version_key) if stable else None
     candidates = [tag for tag in published if "-rc." in tag and (latest is None or version_key(tag)[:3] > version_key(latest)[:3])]
-    return ([latest] if latest else []) + ([max(candidates, key=version_key)] if candidates else [])
+    selected = ([latest] if latest else []) + ([max(candidates, key=version_key)] if candidates else [])
+    if not selected:
+        message = "No supported published release selected: scheduled scans require a stable release or release candidate"
+        raise ValueError(message)
+    return selected
 
 
 def download(repository: str, tag: str, candidate: Path) -> None:

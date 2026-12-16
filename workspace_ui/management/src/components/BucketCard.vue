@@ -6,8 +6,8 @@
       <q-badge outline color="grey-8">{{ buckets.length }}</q-badge>
     </q-card-section>
     <q-separator />
-    <q-list separator dense>
-      <q-item v-for="bucket in buckets" :key="bucket.name" dense>
+    <q-list separator>
+      <q-item v-for="bucket in buckets" :key="bucket.name">
         <q-item-section>
           <div class="bucket-summary">
             <span class="text-weight-medium">{{ bucket.name }}</span>
@@ -16,9 +16,9 @@
               {{ rule.mode }} {{ rule.target }} {{ rule.min_age ? 'after ' + rule.min_age : 'at ' + rule.at }}
             </q-badge>
           </div>
-        </q-item-section>
-        <q-item-section v-if="canReadCredentials" side>
-          <S3CommandButton :options="commandOptions(bucket.name)" />
+          <div v-if="canReadCredentials" class="s3-actions">
+            <S3CommandButton :options="commandOptions(bucket.name)" />
+          </div>
         </q-item-section>
       </q-item>
     </q-list>

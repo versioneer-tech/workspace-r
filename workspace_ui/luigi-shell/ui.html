@@ -81,11 +81,7 @@
         workspaceListUrl.pathname = workspaceListUrl.pathname.replace(/\/workspaces\/[^/]+\/?$/, '/workspaces');
         workspaceListUrl.search = '';
         workspaceListUrl.hash = '';
-        const children = [{
-          label: 'All workspaces',
-          icon: 'list',
-          externalLink: { url: workspaceListUrl.href, sameWindow: true }
-        }];
+        const children = [];
         if (canManageWorkspace) {
           children.push(
                   {
@@ -95,6 +91,11 @@
                     viewUrl: frontendUrl + '#/management'
                   })
         }
+        children.push({
+          label: 'All workspaces',
+          icon: 'list',
+          externalLink: { url: workspaceListUrl.href, sameWindow: true }
+        });
 
         const data = workspace.datalab?.data;
         if (data?.enabled === true) {

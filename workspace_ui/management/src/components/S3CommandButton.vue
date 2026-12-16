@@ -1,6 +1,6 @@
 <template>
   <q-btn-dropdown
-    v-if="options && options.mode === 'device'" split outline no-caps icon="content_copy"
+    v-if="options && options.mode === 'device'" class="s3-action" split outline no-caps icon="content_copy"
     label="Copy AWS CLI command" :disable="disabled" @click="copy()"
   >
     <q-list dense>
@@ -12,7 +12,7 @@
       </q-item>
     </q-list>
   </q-btn-dropdown>
-  <q-btn v-else outline no-caps icon="content_copy" label="Copy AWS CLI command" :disable="disabled || !options" @click="copy()" />
+  <q-btn v-else class="s3-action" outline no-caps icon="content_copy" label="Copy AWS CLI command" :disable="disabled || !options" @click="copy()" />
 </template>
 
 <script setup lang="ts">

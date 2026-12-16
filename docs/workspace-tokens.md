@@ -153,7 +153,7 @@ For longer tasks, the human or trusted issuer supplies replacement access
 tokens. Keep renewal credentials outside the agent's access. Services that
 validate JWTs locally can accept issued tokens until expiry, even after logout
 or revocation. Immediate rejection needs checks on every access path; see
-[operator requirements](https://github.com/versioneer-tech/workspace-r/blob/main/SECURITY.md#identity-provider-and-proxy-dependencies).
+[operator requirements](operations.md#identity-provider-and-proxy-dependencies).
 
 Token expiry does not invalidate static service credentials already retrieved
 with `ws_api`. Those credentials need separate revocation or rotation.

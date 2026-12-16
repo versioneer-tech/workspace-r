@@ -93,7 +93,7 @@ def test_reusable_candidate_requires_build_smoke_scan_and_retained_reports():
     assert not candidate.get("continue-on-error", False)
     assert "if" not in candidate
     steps = candidate["steps"]
-    commands = [step for step in steps if "run" in step]
+    commands = [step for step in steps if step.get("run", "").startswith("make ")]
     assert [step["run"] for step in commands] == ["make ci-setup", "make candidate smoke-candidate", "make security security-verify"]
     for step in commands:
         assert "if" not in step
@@ -105,6 +105,27 @@ def test_reusable_candidate_requires_build_smoke_scan_and_retained_reports():
     assert steps.index(reports) > steps.index(commands[-1])
     assert reports["with"]["retention-days"] == 90
     assert reports["with"]["if-no-files-found"] == "error"
+    summary = next(step for step in steps if "GITHUB_STEP_SUMMARY" in step.get("run", ""))
+    assert summary["if"] == "always()"
+    assert not summary.get("continue-on-error", False)
+    saved_candidate = next(step for step in steps if step.get("id") == "candidate")
+    assert saved_candidate["if"] == "always()"
+    assert saved_candidate["with"]["retention-days"] == 7
+
+
+def test_daily_scans_require_release_selection_and_retain_evidence():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/security-daily.yml").read_text())["jobs"]
+    scan = jobs["scan"]
+    assert scan["needs"] == "select"
+    assert "if" not in scan
+    assert scan["strategy"]["fail-fast"] is False
+    assert scan["strategy"]["max-parallel"] == 2
+    assert not jobs["select"].get("continue-on-error", False)
+    summary = next(step for step in scan["steps"] if "GITHUB_STEP_SUMMARY" in step.get("run", ""))
+    assert summary["if"] == "always()"
+    reports = next(step for step in scan["steps"] if "upload-artifact@" in step.get("uses", ""))
+    assert reports["if"] == "always()"
+    assert reports["with"]["retention-days"] == 90
 
 
 @pytest.fixture

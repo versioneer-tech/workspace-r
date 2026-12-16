@@ -9,15 +9,15 @@
     <q-list separator>
       <q-item v-for="entry in exports" :key="entry.name">
         <q-item-section>
-          <div class="row items-center q-gutter-sm q-mb-sm">
+          <div class="row items-center q-gutter-sm">
             <span class="text-weight-medium">{{ entry.name }}</span>
             <q-badge outline :color="entry.public ? 'orange-10' : 'grey-8'">{{ entry.public ? 'Public' : 'Private' }}</q-badge>
             <q-badge :color="entry.ready ? 'green-9' : 'grey-7'">{{ entry.state === 'removing' ? 'Removing' : entry.ready ? 'Ready' : 'Not ready yet' }}</q-badge>
           </div>
-          <div class="row items-center q-gutter-sm">
-            <q-btn v-if="entry.http?.share_url" outline no-caps icon="folder_open" label="Browse files"
+          <div class="s3-actions">
+            <q-btn v-if="entry.http?.share_url" class="s3-action" outline no-caps icon="folder_open" label="Browse files"
               :href="entry.http.share_url" target="_blank" rel="noopener noreferrer" :disable="!entry.http.ready" />
-            <q-btn v-if="entry.http?.catalog_url" outline no-caps icon="link" label="STAC catalog"
+            <q-btn v-if="entry.http?.catalog_url" class="s3-action" outline no-caps icon="link" label="STAC catalog"
               :href="entry.http.catalog_url" target="_blank" rel="noopener noreferrer" :disable="!entry.http.ready" />
             <S3CommandButton v-if="entry.s3" :options="commandOptions(entry)" :disabled="!entry.s3.ready" />
           </div>

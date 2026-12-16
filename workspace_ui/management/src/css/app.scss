@@ -1,1 +1,16 @@
-// app global css in SCSS form
+.s3-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.s3-action,
+.s3-action .q-btn {
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  min-height: 36px;
+}

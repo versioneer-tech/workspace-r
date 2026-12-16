@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?")
 BUILD_IMAGES = {"build-api.tar": "test-workspace-r:api-checks", "build-ui.tar": "test-workspace-r:ui-checks"}
+SOURCE_INVENTORIES = {"uv.lock": "uv", "scripts/external/package-lock.json": "npm", "workspace_ui/management/package-lock.json": "npm"}
 
 
 def run(arguments: list[Any], **kwargs: Any) -> subprocess.CompletedProcess:
@@ -184,12 +185,42 @@ def verify(candidate: Path, reports: Path | None = None, version: str | None = N
     return manifest
 
 
-def inventory(report: dict[str, Any], name: str) -> None:
-    if not report.get("Results") or not any(result.get("Packages") for result in report["Results"]):
-        message = f"Missing package inventory: {name}"
-        raise ValueError(message)
-    if name != "source" and not report.get("Metadata", {}).get("OS", {}).get("Family"):
-        message = f"Missing image OS inventory: {name}"
+def inventory(report: dict[str, Any], scope: str) -> None:
+    results = report.get("Results") or []
+    if scope == "source":
+        expected = [(target, "lang-pkgs", kind) for target, kind in SOURCE_INVENTORIES.items()]
+    else:
+        os_info = report.get("Metadata", {}).get("OS") or {}
+        if os_info.get("Family") != "alpine" or not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", str(os_info.get("Name", ""))):
+            message = f"Missing or unexpected image OS inventory: {scope}; require Alpine family and version"
+            raise ValueError(message)
+        if not any(
+            result.get("Class") == "os-pkgs"
+            and result.get("Type") == "alpine"
+            and str(result.get("Target", "")).endswith(f" (alpine {os_info['Name']})")
+            and result.get("Packages")
+            and all(package.get("Name") and package.get("Version") for package in result["Packages"])
+            for result in results
+        ):
+            message = f"Missing image OS package inventory: {scope}"
+            raise ValueError(message)
+        expected = [("Node.js", "lang-pkgs", "node-pkg")] if scope == "build-ui.tar" else [("Python", "lang-pkgs", "python-pkg")]
+    for target, category, kind in expected:
+        if not any(
+            result.get("Target") == target
+            and result.get("Class") == category
+            and result.get("Type") == kind
+            and any(package.get("Name") and package.get("Version") for package in result.get("Packages") or [])
+            for result in results
+        ):
+            message = f"Missing dependency inventory: {scope}: {target} ({kind})"
+            raise ValueError(message)
+
+
+def sbom_inventory(path: Path) -> None:
+    sbom = json.loads(path.read_text())
+    if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("components"):
+        message = f"Missing SBOM component inventory: {path.name}"
         raise ValueError(message)
 
 
@@ -198,7 +229,7 @@ def verify_reports(candidate: Path, reports: Path, manifest: dict[str, Any]) -> 
     scopes = {"image": "runtime", "source": "source"}
     scopes.update({f"build-image-{index}": archive for index, archive in enumerate(manifest["build_images"])})
     names = list(scopes)
-    required = {"tool-versions.json", "npm-audit.json", "vulnerability-exceptions.json", "external-components.json"}
+    required = {"tool-versions.json", "npm-audit.json", "vulnerability-exceptions.json", "external-components.json", "summary.md"}
     required.update(name + suffix for name in names for suffix in (".json", ".cdx.json"))
     if (
         not summary["passed"]
@@ -224,11 +255,8 @@ def verify_reports(candidate: Path, reports: Path, manifest: dict[str, Any]) -> 
         build_inputs = ui_build_inputs(source) if exceptions else {}
         for name in names:
             report = json.loads((reports / f"{name}.json").read_text())
-            inventory(report, name)
-            sbom = json.loads((reports / f"{name}.cdx.json").read_text())
-            if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("components"):
-                message = "Missing SBOM component inventory"
-                raise ValueError(message)
+            inventory(report, scopes[name])
+            sbom_inventory(reports / f"{name}.cdx.json")
             findings, _ = policy(report, exceptions, datetime.now(UTC).date(), scope=scopes[name], build_inputs=build_inputs)
             errors.extend(findings)
         audits = json.loads((reports / "npm-audit.json").read_text())
@@ -241,7 +269,7 @@ def verify_reports(candidate: Path, reports: Path, manifest: dict[str, Any]) -> 
 
 def load_vulnerability_exceptions(path: Path | None = None) -> dict[str, dict[str, Any]]:
     data = json.loads((path or ROOT / "scripts/vulnerability-exceptions.json").read_text())
-    if not isinstance(data, dict) or data.get("schema") != 3 or not isinstance(data.get("exceptions"), list):
+    if not isinstance(data, dict) or data.get("schema") != 4 or not isinstance(data.get("exceptions"), list):
         message = "Invalid vulnerability exception policy"
         raise ValueError(message)
     fields = ("owner", "reason", "mitigation", "tracking", "accepted_on", "expires_on")
@@ -266,6 +294,15 @@ def load_vulnerability_exceptions(path: Path | None = None) -> dict[str, dict[st
         ):
             message = "UI build exceptions require unique scope and pinned inputs"
             raise ValueError(message)
+        cves = entry.get("cves")
+        if (
+            not isinstance(cves, list)
+            or not cves
+            or any(not isinstance(cve, str) or not re.fullmatch(r"CVE-\d{4}-\d{4,}|GHSA(?:-[a-z0-9]{4}){3}", cve) for cve in cves)
+            or len(cves) != len(set(cves))
+        ):
+            message = "UI build exceptions require unique CVE or GHSA identifiers"
+            raise ValueError(message)
         exceptions[entry["scope"]] = {**entry, **{key: data[key] for key in fields}}
     return exceptions
 
@@ -278,6 +315,25 @@ def ui_build_inputs(source: Path) -> dict[str, str]:
         message = "Missing pinned UI build inputs"
         raise ValueError(message)
     return {"image": image[1], "npm_sha256": npm[1], "lockfile_sha256": checksum(source / "workspace_ui/management/package-lock.json")}
+
+
+def blocking_finding(item: dict[str, Any]) -> bool:
+    return item.get("Severity") == "CRITICAL" or (item.get("Severity") == "HIGH" and bool((item.get("FixedVersion") or "").strip()))
+
+
+def npm_bundled_tar(result: dict[str, Any], item: dict[str, Any]) -> bool:
+    # Identity and path are from the reviewed Trivy Node.js result, not a basename match.
+    return (
+        result.get("Target") == "Node.js"
+        and result.get("Class") == "lang-pkgs"
+        and result.get("Type") == "node-pkg"
+        and item.get("PkgName") == "tar"
+        and item.get("PkgID") == "tar@7.5.22"
+        and item.get("InstalledVersion") == "7.5.22"
+        and item.get("PkgPath") == "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+        and isinstance(item.get("PkgIdentifier"), dict)
+        and item["PkgIdentifier"].get("PURL") == "pkg:npm/tar@7.5.22"
+    )
 
 
 def policy(
@@ -305,12 +361,14 @@ def policy(
             errors.append("Source secret scan found a secret")
         for item in result.get("Vulnerabilities", []):
             severity = item.get("Severity")
-            identity = {key: item.get(key, "") for key in ("VulnerabilityID", "PkgName", "InstalledVersion")}
+            identity = {key: item.get(key, "") for key in ("VulnerabilityID", "PkgID", "PkgName", "InstalledVersion")}
             identity["Target"] = result.get("Target", "")
             identity["PkgPath"] = item.get("PkgPath", "")
-            fix_available = bool(item.get("FixedVersion"))
+            fix_available = bool((item.get("FixedVersion") or "").strip())
             if severity in {"CRITICAL", "HIGH"}:
-                if (severity == "CRITICAL" or fix_available) and not active:
+                blocks = blocking_finding(item)
+                accepted = bool(blocks and active and item.get("VulnerabilityID") in acceptance["cves"] and npm_bundled_tar(result, item))
+                if blocks and not accepted:
                     errors.append(str(identity))
                 else:
                     deferred.append(
@@ -318,9 +376,9 @@ def policy(
                             **identity,
                             "scope": scope,
                             "severity": severity,
-                            "accepted": active,
+                            "accepted": accepted,
                             "fix_available": fix_available,
-                            **({"exception": acceptance} if active else {}),
+                            **({"exception": acceptance} if accepted else {}),
                         }
                     )
     return errors, deferred
@@ -344,12 +402,13 @@ def audit_sources(source: Path, reports: Path, exceptions: dict[str, dict[str, A
         result = subprocess.run(
             ["npm", "audit", "--json", "--ignore-scripts"], cwd=source / directory, capture_output=True, text=True, check=False, timeout=120
         )
+        (reports / (directory.replace("/", "-") + "-audit.log")).write_text(result.stdout + result.stderr)
         audit = json.loads(result.stdout)
+        audits[directory] = audit
+        write_json(reports / "npm-audit.json", audits)
         if result.returncode not in {0, 1} or "error" in audit or "vulnerabilities" not in audit:
             message = "npm audit failed"
             raise ValueError(message)
-        audits[directory] = audit
-    write_json(reports / "npm-audit.json", audits)
     return policy({"Results": audit_findings(source, audits)}, exceptions, datetime.now(UTC).date())
 
 
@@ -376,9 +435,107 @@ def audit_findings(source: Path, audits: dict[str, Any]) -> list[dict[str, Any]]
     return results
 
 
+def finding_summary(report: dict[str, Any], errors: list[str], deferred: list[dict[str, Any]]) -> dict[str, Any]:
+    accepted = sum(item["accepted"] for item in deferred)
+    return {
+        "passed": not errors,
+        "errors": errors,
+        "blockers": sum(blocking_finding(item) for result in report.get("Results", []) for item in result.get("Vulnerabilities", []))
+        - accepted,
+        "accepted_blockers": accepted,
+        "unfixed_high": sum(item["severity"] == "HIGH" and not item["fix_available"] and not item["accepted"] for item in deferred),
+    }
+
+
+def scan_target(
+    arguments: list[Any],
+    reports: Path,
+    name: str,
+    scope: str,
+    exceptions: dict[str, dict[str, Any]],
+    build_inputs: dict[str, str],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    assessment: dict[str, Any] = {"passed": False, "errors": []}
+    deferred: list[dict[str, Any]] = []
+    try:
+        with (reports / f"{name}.log").open("w") as log:
+            run(
+                [
+                    tool("trivy"),
+                    *arguments,
+                    "--config",
+                    "",
+                    "--ignorefile",
+                    "/dev/null",
+                    "--ignore-unfixed=false",
+                    "--severity",
+                    "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL",
+                    "--scanners",
+                    "vuln,secret",
+                    "--list-all-pkgs",
+                    "--format",
+                    "json",
+                    "--output",
+                    reports / f"{name}.json",
+                    "--timeout",
+                    "10m",
+                    "--cache-dir",
+                    ROOT / "build/trivy-cache",
+                    "--quiet",
+                ],
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        report = json.loads((reports / f"{name}.json").read_text())
+        errors, deferred = policy(report, exceptions, datetime.now(UTC).date(), scope=scope, build_inputs=build_inputs)
+        assessment.update(finding_summary(report, errors, deferred))
+        inventory(report, scope)
+        run(
+            [
+                tool("trivy"),
+                "convert",
+                "--scanners",
+                "vuln",
+                "--format",
+                "cyclonedx",
+                "--output",
+                reports / f"{name}.cdx.json",
+                reports / f"{name}.json",
+            ]
+        )
+        sbom_inventory(reports / f"{name}.cdx.json")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        assessment["errors"].append(str(error))
+    assessment["passed"] = not assessment["errors"]
+    if scope in exceptions:
+        assessment["exception_expires_on"] = exceptions[scope]["expires_on"]
+    return assessment, deferred
+
+
+def write_scan_summary(reports: Path, summary: dict[str, Any]) -> None:
+    lines = [
+        "# Security scan",
+        "",
+        "Result: **" + ("PASS" if summary["passed"] else "FAIL") + "**",
+        "",
+        "Counts are package occurrences. Unavailable counts are shown as unknown.",
+        "",
+        "| Scope | Result | Blockers | Accepted blockers | Unfixed HIGH | Exception expiry (UTC) |",
+        "| --- | --- | ---: | ---: | ---: | --- |",
+    ]
+    for scope, assessment in summary["scopes"].items():
+        result = "PASS" if assessment["passed"] else "FAIL"
+        counts = " | ".join(str(assessment.get(key, "unknown")) for key in ("blockers", "accepted_blockers", "unfixed_high"))
+        lines.append(f"| `{scope}` | {result} | {counts} | {assessment.get('exception_expires_on', '—')} |")
+    if summary["errors"]:
+        lines.extend(["", "## Errors", "", *["- " + error for error in summary["errors"]]])
+    lines.extend(["", "See scan-summary.json and the scope reports for findings, checksums, and coverage limits."])
+    (reports / "summary.md").write_text("\n".join(lines) + "\n")
+
+
 def scan(candidate: Path, reports: Path) -> None:
     reports.mkdir(parents=True, exist_ok=True)
-    summary: dict[str, Any] = {"passed": False, "errors": [], "files": {}, "unfixed_high": [], "accepted": []}
+    summary: dict[str, Any] = {"passed": False, "errors": [], "files": {}, "scopes": {}, "unfixed_high": [], "accepted": []}
     cache = ROOT / "build/trivy-cache"
     try:
         manifest = verify(candidate)
@@ -409,53 +566,21 @@ def scan(candidate: Path, reports: Path) -> None:
                 for index, name in enumerate(manifest["build_images"])
             )
             for name, scope, arguments in targets:
-                run(
-                    [
-                        tool("trivy"),
-                        *arguments,
-                        "--config",
-                        "",
-                        "--ignorefile",
-                        "/dev/null",
-                        "--ignore-unfixed=false",
-                        "--severity",
-                        "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL",
-                        "--scanners",
-                        "vuln,secret",
-                        "--list-all-pkgs",
-                        "--format",
-                        "json",
-                        "--output",
-                        reports / f"{name}.json",
-                        "--timeout",
-                        "10m",
-                        "--cache-dir",
-                        cache,
-                        "--quiet",
-                    ]
-                )
-                report = json.loads((reports / f"{name}.json").read_text())
-                inventory(report, name)
-                run(
-                    [
-                        tool("trivy"),
-                        "convert",
-                        "--scanners",
-                        "vuln",
-                        "--format",
-                        "cyclonedx",
-                        "--output",
-                        reports / f"{name}.cdx.json",
-                        reports / f"{name}.json",
-                    ]
-                )
-                errors, deferred = policy(report, exceptions, datetime.now(UTC).date(), scope=scope, build_inputs=build_inputs)
-                summary["errors"].extend(errors)
-                summary["unfixed_high"].extend(item for item in deferred if item["severity"] == "HIGH" and not item["fix_available"])
+                assessment, deferred = scan_target(arguments, reports, name, scope, exceptions, build_inputs)
+                summary["scopes"][scope] = assessment
+                summary["errors"].extend(f"{scope}: {error}" for error in assessment["errors"])
+                summary["unfixed_high"].extend(item for item in deferred if not item["accepted"])
                 summary["accepted"].extend(item for item in deferred if item["accepted"])
-            errors, deferred = audit_sources(source, reports, exceptions)
-            summary["errors"].extend(errors)
-            summary["unfixed_high"].extend(deferred)
+            summary["scopes"]["native-audits"] = {"passed": False, "errors": []}
+            try:
+                errors, deferred = audit_sources(source, reports, exceptions)
+                audits = json.loads((reports / "npm-audit.json").read_text())
+                summary["scopes"]["native-audits"] = finding_summary({"Results": audit_findings(source, audits)}, errors, deferred)
+                summary["errors"].extend(f"native-audits: {error}" for error in errors)
+                summary["unfixed_high"].extend(item for item in deferred if not item["accepted"])
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                summary["scopes"]["native-audits"]["errors"].append(str(error))
+                summary["errors"].append(f"native-audits: {error}")
         summary["passed"] = not summary["errors"]
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         summary["errors"].append(str(error))
@@ -465,6 +590,7 @@ def scan(candidate: Path, reports: Path) -> None:
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             summary["errors"].append(str(error))
             summary["passed"] = False
+        write_scan_summary(reports, summary)
         summary["files"] = {path.name: checksum(path) for path in reports.iterdir() if path.is_file() and path.name != "scan-summary.json"}
         write_json(reports / "scan-summary.json", summary)
     if not summary["passed"]:

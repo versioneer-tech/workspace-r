@@ -1,9 +1,22 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import test from 'node:test'
 import type { Connection } from '../src/models/models'
+import type { S3CommandOptions } from '../src/services/awsCli'
+
+const rawImports = registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith('.py?raw')) {
+      return { format: 'module', shortCircuit: true, source: `export default ${JSON.stringify(readFileSync(new URL(url), 'utf8'))}` }
+    }
+    return nextLoad(url, context)
+  },
+})
 // @ts-expect-error Node needs the TypeScript file extension.
-import { awsCliCommand, bucketCommandOptions, type S3CommandOptions } from '../src/services/awsCli.ts'
+const { awsCliCommand, bucketCommandOptions } = await import('../src/services/awsCli.ts')
+rawImports.deregister()
 
 const options: S3CommandOptions = {
   mode: 'device', endpoint: 'https://data.example.org', bucket: 'imagery', region: 'test-region',
@@ -95,7 +108,7 @@ def run(arguments, env, check):
 
 subprocess.run = run
 try:
-    exec(compile(source, "copied-command", "exec"), {})
+    exec(compile(source, "copied-command", "exec"), {"__name__": "__main__"})
 except SystemExit as result:
     assert result.code == scenario.get("exit", scenario.get("aws_exit", 0)), result.code
 assert bool(calls) is scenario.get("called", True)
@@ -174,6 +187,7 @@ test('private device login requests only the selected export and handles OAuth p
   runCommand({ ...options, region: undefined })
   runCommand({ ...options, mode: 'service' })
   runCommand({ ...options, mode: 'token' })
+  runCommand({ ...options, bucket: "test'\"$&`printf injected`\nWORKSPACE_S3\nspaced" })
 })
 
 test('failed login and broader tokens never invoke AWS CLI', () => {

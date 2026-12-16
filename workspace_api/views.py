@@ -1336,9 +1336,10 @@ async def list_workspaces(request: Request) -> Response:
             raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail="Listing workspaces failed") from e
         for item in getattr(resources, "items", []) or []:
             name = _resource_name(item)
-            if name and (
-                _workspace_permissions(request, name)
-                or (_workspace_profile_roles(request, name) and _payload_has_audience(request.state.token_claims, name))
+            if not name or not re.fullmatch(WORKSPACE_NAME_PATTERN, name):
+                continue
+            if _workspace_permissions(request, name) or (
+                _workspace_profile_roles(request, name) and _payload_has_audience(request.state.token_claims, name)
             ):
                 workspace_names.add(name)
 

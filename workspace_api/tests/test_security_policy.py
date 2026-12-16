@@ -7,7 +7,7 @@ import io
 import json
 import subprocess
 import tarfile
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -65,7 +65,20 @@ def test_release_scan_selection_uses_versions_and_excludes_drafts():
 def test_release_scan_selection_without_stable_release():
     items = [{"tag_name": tag, "draft": False, "prerelease": True} for tag in ("1.0.0-rc.2", "1.0.0-rc.10")]
     assert release.select(items, []) == ["1.0.0-rc.10"]
-    assert release.select([], []) == []
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [],
+        [{"tag_name": "1.0.0", "draft": True, "prerelease": False}],
+        [{"tag_name": "1.0.0-alpha.1", "draft": False, "prerelease": True}],
+        [{"tag_name": "unversioned", "draft": False, "prerelease": False}],
+    ],
+)
+def test_empty_default_release_selection_fails(items):
+    with pytest.raises(ValueError, match="No supported published release selected"):
+        release.select(items, [])
 
 
 @pytest.mark.parametrize("state", ["missing", "draft", "published"])
@@ -136,7 +149,8 @@ def test_release_lookup_failure_does_not_create_a_draft(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "severity, fixed, blocks", [("CRITICAL", "", True), ("HIGH", "2", True), ("HIGH", "", False), ("MEDIUM", "2", False)]
+    "severity, fixed, blocks",
+    [("CRITICAL", "", True), ("HIGH", "2", True), ("HIGH", "", False), ("HIGH", "  ", False), ("MEDIUM", "2", False)],
 )
 def test_artifact_vulnerability_policy(severity, fixed, blocks):
     report = {
@@ -157,7 +171,7 @@ def test_artifact_vulnerability_policy(severity, fixed, blocks):
     }
     errors, deferred = security.policy(report, {}, date(2026, 11, 29))
     assert bool(errors) is blocks
-    if severity == "HIGH" and not fixed:
+    if severity == "HIGH" and not fixed.strip():
         assert deferred[0]["accepted"] is False
     else:
         assert deferred == []
@@ -166,7 +180,7 @@ def test_artifact_vulnerability_policy(severity, fixed, blocks):
 @pytest.fixture
 def exception_policy():
     return {
-        "schema": 3,
+        "schema": 4,
         "owner": "maintainers",
         "reason": "Temporary UI build acceptance",
         "mitigation": "Pinned inputs and isolated build",
@@ -179,55 +193,112 @@ def exception_policy():
                 "image": "node:22-alpine@sha256:" + "a" * 64,
                 "npm_sha256": "b" * 64,
                 "lockfile_sha256": "c" * 64,
+                "cves": ["CVE-2026-12345"],
             }
+        ],
+    }
+
+
+@pytest.fixture
+def tar_report():
+    return {
+        "Results": [
+            {
+                "Target": "Node.js",
+                "Class": "lang-pkgs",
+                "Type": "node-pkg",
+                "Vulnerabilities": [
+                    {
+                        "VulnerabilityID": "CVE-2026-12345",
+                        "Severity": "CRITICAL",
+                        "PkgName": "tar",
+                        "PkgID": "tar@7.5.22",
+                        "InstalledVersion": "7.5.22",
+                        "PkgIdentifier": {"PURL": "pkg:npm/tar@7.5.22"},
+                        "PkgPath": "usr/local/lib/node_modules/npm/node_modules/tar/package.json",
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def scan_report(scope: str) -> dict[str, Any]:
+    package = {"Name": "test-package", "Version": "1.0.0"}
+    if scope == "source":
+        return {
+            "Results": [
+                {"Target": target, "Class": "lang-pkgs", "Type": kind, "Packages": [package]}
+                for target, kind in (
+                    ("uv.lock", "uv"),
+                    ("scripts/external/package-lock.json", "npm"),
+                    ("workspace_ui/management/package-lock.json", "npm"),
+                )
+            ]
+        }
+    return {
+        "Metadata": {"OS": {"Family": "alpine", "Name": "3.24.4"}},
+        "Results": [
+            {"Target": "test.tar (alpine 3.24.4)", "Class": "os-pkgs", "Type": "alpine", "Packages": [package]},
+            {
+                "Target": "Node.js" if scope == "build-ui.tar" else "Python",
+                "Class": "lang-pkgs",
+                "Type": "node-pkg" if scope == "build-ui.tar" else "python-pkg",
+                "Packages": [package],
+            },
         ],
     }
 
 
 @pytest.mark.parametrize("severity", ["HIGH", "CRITICAL"])
 @pytest.mark.parametrize("scope", ["build-ui.tar", "build-api.tar", "runtime", "source", ""])
-def test_image_acceptance_covers_new_findings_only_in_its_build_scope(tmp_path, exception_policy, severity, scope):
+def test_image_acceptance_covers_only_listed_findings_in_its_build_scope(tmp_path, exception_policy, severity, scope, tar_report):
     path = tmp_path / "exceptions.json"
     security.write_json(path, exception_policy)
     exceptions = security.load_vulnerability_exceptions(path)
     inputs = exception_policy["exceptions"][0]
-    report = {
-        "Results": [
-            {"Target": "new-package", "Vulnerabilities": [{"VulnerabilityID": "CVE-new", "Severity": severity, "FixedVersion": "2"}]}
-        ]
-    }
+    report = tar_report
+    result = report["Results"][0]
+    result["Vulnerabilities"] = [
+        {**result["Vulnerabilities"][0], "VulnerabilityID": identifier, "Severity": severity, "FixedVersion": "8.0.0"}
+        for identifier in ("CVE-2026-12345", "CVE-2026-67890")
+    ]
     errors, deferred = security.policy(report, exceptions, date(2026, 12, 2), scope=scope, build_inputs=inputs)
-    assert bool(errors) is (scope != "build-ui.tar")
+    assert len(errors) == (1 if scope == "build-ui.tar" else 2)
     assert len(deferred) == (1 if scope == "build-ui.tar" else 0)
     if deferred:
+        assert deferred[0]["VulnerabilityID"] == "CVE-2026-12345"
         assert deferred[0]["exception"]["expires_on"] == "2026-12-09"
 
 
 @pytest.mark.parametrize("today", [date(2026, 12, 1), date(2026, 12, 9)])
-def test_image_acceptance_is_inactive_before_start_and_on_expiry(tmp_path, exception_policy, today):
+def test_image_acceptance_is_inactive_before_start_and_on_expiry(tmp_path, exception_policy, today, tar_report):
     path = tmp_path / "exceptions.json"
     security.write_json(path, exception_policy)
     exceptions = security.load_vulnerability_exceptions(path)
-    report = {"Results": [{"Vulnerabilities": [{"Severity": "CRITICAL"}]}]}
+    report = tar_report
     errors, deferred = security.policy(report, exceptions, today, scope="build-ui.tar", build_inputs=exception_policy["exceptions"][0])
     assert len(errors) == 1
     assert deferred == []
 
 
 @pytest.mark.parametrize("key", ["image", "npm_sha256", "lockfile_sha256"])
-def test_changed_build_inputs_require_another_acceptance(tmp_path, exception_policy, key):
+def test_changed_build_inputs_require_another_acceptance(tmp_path, exception_policy, key, tar_report):
     path = tmp_path / "exceptions.json"
     security.write_json(path, exception_policy)
     exceptions = security.load_vulnerability_exceptions(path)
     inputs = {**exception_policy["exceptions"][0], key: "changed"}
-    report = {"Results": [{"Vulnerabilities": [{"Severity": "CRITICAL"}]}]}
+    report = tar_report
+    assert not security.policy(report, exceptions, date(2026, 12, 2), scope="build-ui.tar", build_inputs=exception_policy["exceptions"][0])[
+        0
+    ]
     errors, deferred = security.policy(report, exceptions, date(2026, 12, 2), scope="build-ui.tar", build_inputs=inputs)
     assert len(errors) == 1
     assert deferred == []
 
 
 @pytest.mark.parametrize(
-    "change", [{"schema": 1}, {"owner": ""}, {"mitigation": None}, {"expires_on": "invalid"}, {"expires_on": "2026-12-02"}]
+    "change", [{"schema": 3}, {"owner": ""}, {"mitigation": None}, {"expires_on": "invalid"}, {"expires_on": "2026-12-02"}]
 )
 def test_incomplete_or_invalid_shared_assessments_are_rejected(tmp_path, exception_policy, change):
     path = tmp_path / "exceptions.json"
@@ -245,20 +316,78 @@ def test_image_exceptions_require_the_approved_scope_and_immutable_inputs(tmp_pa
         security.load_vulnerability_exceptions(path)
 
 
+@pytest.mark.parametrize("cves", [None, [], ["invalid"], ["CVE-2026-12345", "CVE-2026-12345"]])
+def test_image_exceptions_require_explicit_unique_advisories(tmp_path, exception_policy, cves):
+    path = tmp_path / "exceptions.json"
+    exception_policy["exceptions"][0]["cves"] = cves
+    security.write_json(path, exception_policy)
+    with pytest.raises(ValueError, match="CVE or GHSA identifiers"):
+        security.load_vulnerability_exceptions(path)
+
+
 @pytest.mark.parametrize("accepted", [False, True])
-def test_image_acceptance_cannot_waive_os_support_or_secrets(tmp_path, exception_policy, accepted):
+def test_image_acceptance_cannot_waive_os_support_or_secrets(tmp_path, exception_policy, accepted, tar_report):
     path = tmp_path / "exceptions.json"
     security.write_json(path, exception_policy)
     exceptions = security.load_vulnerability_exceptions(path)
-    report = {
-        "Metadata": {"OS": {"EOSL": True}},
-        "Results": [{"Secrets": [{"RuleID": "test"}], "Vulnerabilities": [{"Severity": "CRITICAL"}]}],
-    }
+    report = tar_report
+    report["Metadata"] = {"OS": {"EOSL": True}}
+    report["Results"][0]["Secrets"] = [{"RuleID": "test"}]
     errors, deferred = security.policy(
         report, exceptions if accepted else {}, date(2026, 12, 2), scope="build-ui.tar", build_inputs=exception_policy["exceptions"][0]
     )
     assert len(errors) == (2 if accepted else 3)
     assert bool(deferred) is accepted
+
+
+@pytest.mark.parametrize(
+    "part, key, value",
+    [
+        ("result", "Target", "Other Node.js"),
+        ("result", "Target", None),
+        ("result", "Class", "os-pkgs"),
+        ("result", "Type", "npm"),
+        ("package", "PkgName", "other-package"),
+        ("package", "PkgID", "tar@8.0.0"),
+        ("package", "InstalledVersion", "8.0.0"),
+        ("package", "PkgIdentifier", {"PURL": "pkg:npm/other@7.5.22"}),
+        ("package", "PkgPath", "ui/node_modules/tar/package.json"),
+        *[("package", key, None) for key in ("PkgName", "PkgID", "InstalledVersion", "PkgIdentifier", "PkgPath")],
+    ],
+)
+def test_tar_acceptance_requires_reviewed_package_identity_and_location(tmp_path, exception_policy, tar_report, part, key, value):
+    path = tmp_path / "exceptions.json"
+    security.write_json(path, exception_policy)
+    exceptions = security.load_vulnerability_exceptions(path)
+    result = tar_report["Results"][0]
+    if part == "package":
+        # A second copy must stay blocked even when a reviewed copy is present.
+        result["Vulnerabilities"].append({**result["Vulnerabilities"][0], key: value})
+    else:
+        result[key] = value
+    errors, deferred = security.policy(
+        tar_report, exceptions, date(2026, 12, 2), scope="build-ui.tar", build_inputs=exception_policy["exceptions"][0]
+    )
+    assert len(errors) == 1
+    assert len(deferred) == (1 if part == "package" else 0)
+
+
+def test_acceptances_and_unfixed_high_findings_do_not_overlap(tmp_path, exception_policy, tar_report):
+    path = tmp_path / "exceptions.json"
+    security.write_json(path, exception_policy)
+    exceptions = security.load_vulnerability_exceptions(path)
+    result = tar_report["Results"][0]
+    result["Vulnerabilities"] = [
+        {**result["Vulnerabilities"][0], "Severity": severity, "FixedVersion": fixed}
+        for severity, fixed in (("CRITICAL", ""), ("HIGH", "8.0.0"), ("HIGH", ""))
+    ]
+    errors, deferred = security.policy(
+        tar_report, exceptions, date(2026, 12, 2), scope="build-ui.tar", build_inputs=exception_policy["exceptions"][0]
+    )
+    assessment = security.finding_summary(tar_report, errors, deferred)
+    assert assessment == {"passed": True, "errors": [], "blockers": 0, "accepted_blockers": 2, "unfixed_high": 1}
+    assert [item["accepted"] for item in deferred] == [True, True, False]
+    assert len(result["Vulnerabilities"]) == 3
 
 
 @pytest.fixture
@@ -269,6 +398,7 @@ def external_source(tmp_path):
         "scripts/external/package.json",
         "scripts/external/package-lock.json",
         "scripts/external/components.json",
+        "workspace_ui/management/package-lock.json",
         "workspace_ui/luigi-shell/ui.html",
         "workspace_ui/luigi-shell/standalone/index.html",
     ):
@@ -308,7 +438,15 @@ def test_external_inventory_rejects_mismatches_with_useful_details(external_sour
     assert expected in str(error.value)
 
 
-def test_image_acceptance_is_retained_and_rechecked_during_publication(tmp_path, monkeypatch, exception_policy, external_source):
+def save_test_source(source: Path, candidate: Path) -> None:
+    with tarfile.open(candidate / "source.tar.gz", "w:gz") as bundle:
+        for path in source.rglob("*"):
+            if path.is_file():
+                bundle.add(path, arcname=str(path.relative_to(source)))
+
+
+@pytest.fixture
+def accepted_candidate(tmp_path, monkeypatch, exception_policy, external_source, tar_report):
     monkeypatch.setattr(security, "ROOT", tmp_path)
     candidate, reports = tmp_path / "candidate", tmp_path / "reports"
     manifest = {
@@ -326,12 +464,9 @@ def test_image_acceptance_is_retained_and_rechecked_during_publication(tmp_path,
         f"ADD --checksum=sha256:{entry['npm_sha256']} https://registry.npmjs.org/npm/-/npm-11.tgz /tmp/npm.tgz\n"
     )
     entry["lockfile_sha256"] = security.checksum(source / "workspace_ui/management/package-lock.json")
-    exception_policy["expires_on"] = "9999-12-31"
+    monkeypatch.setattr(security, "datetime", SimpleNamespace(now=lambda _tz: datetime(2026, 12, 8, 23, 59, tzinfo=UTC)))
     security.write_json(tmp_path / "scripts/vulnerability-exceptions.json", exception_policy)
-    with tarfile.open(candidate / "source.tar.gz", "w:gz") as bundle:
-        for path in source.rglob("*"):
-            if path.is_file():
-                bundle.add(path, arcname=str(path.relative_to(source)))
+    save_test_source(source, candidate)
     monkeypatch.setattr(security, "verify", lambda _candidate: manifest)
 
     def run(arguments, **_kwargs: object) -> None:
@@ -339,9 +474,11 @@ def test_image_acceptance_is_retained_and_rechecked_during_publication(tmp_path,
         if "convert" in arguments:
             security.write_json(output, {"bomFormat": "CycloneDX", "components": [{"name": "package"}]})
         else:
-            data: dict[str, Any] = {"Metadata": {"OS": {"Family": "alpine"}}, "Results": [{"Packages": [{"Name": "package"}]}]}
-            if candidate / "build-ui.tar" in arguments:
-                data["Results"][0]["Vulnerabilities"] = [{"VulnerabilityID": "CVE-new", "Severity": "CRITICAL"}]
+            scope = "source" if "fs" in arguments else "build-ui.tar" if candidate / "build-ui.tar" in arguments else "runtime"
+            data = scan_report(scope)
+            if scope == "build-ui.tar":
+                data["Results"][1].update(tar_report["Results"][0])
+                data["Results"][1]["Vulnerabilities"].append({**tar_report["Results"][0]["Vulnerabilities"][0], "Severity": "HIGH"})
             security.write_json(output, data)
 
     def audit(_source, target, _exceptions) -> tuple[list, list]:
@@ -354,14 +491,47 @@ def test_image_acceptance_is_retained_and_rechecked_during_publication(tmp_path,
     monkeypatch.setattr(security, "audit_sources", audit)
     monkeypatch.setattr(security, "tool_versions", lambda target, _cache: security.write_json(target / "tool-versions.json", {}))
     security.scan(candidate, reports)
+    return candidate, reports, manifest
+
+
+@pytest.mark.parametrize("change", ["expiry", "policy", "package", "location", "source-inventory", "os-inventory", "sbom"])
+def test_image_acceptance_is_retained_and_rechecked_during_publication(tmp_path, monkeypatch, exception_policy, accepted_candidate, change):
+    candidate, reports, manifest = accepted_candidate
     summary = json.loads((reports / "scan-summary.json").read_text())
     assert summary["passed"] is True
-    assert summary["accepted"][0]["VulnerabilityID"] == "CVE-new"
-    assert json.loads((reports / "build-image-0.json").read_text())["Results"][0]["Vulnerabilities"][0]["Severity"] == "CRITICAL"
+    assert len(summary["accepted"]) == len(summary["unfixed_high"]) == 1
+    assert summary["accepted"][0]["accepted"] is True
+    assert summary["unfixed_high"][0]["accepted"] is False
+    assert summary["scopes"]["build-ui.tar"]["accepted_blockers"] == 1
+    assert summary["scopes"]["build-ui.tar"]["unfixed_high"] == 1
+    build_report = reports / "build-image-0.json"
+    assert len(json.loads(build_report.read_text())["Results"][1]["Vulnerabilities"]) == 2
     (tmp_path / "Dockerfile").write_text("unrelated live checkout")
     security.verify_reports(candidate, reports, manifest)
-    manifest["build_images"] = {"build-api.tar": "sha256:" + "c" * 64}
-    with pytest.raises(ValueError, match="current security policy"):
+    expected = "current security policy"
+    if change == "expiry":
+        monkeypatch.setattr(security, "datetime", SimpleNamespace(now=lambda _tz: datetime(2026, 12, 9, tzinfo=UTC)))
+    elif change == "policy":
+        exception_policy["reason"] = "Changed assessment requires another scan"
+        security.write_json(tmp_path / "scripts/vulnerability-exceptions.json", exception_policy)
+        expected = "acceptances changed"
+    else:
+        report_path = reports / "source.json" if change == "source-inventory" else build_report
+        if change == "sbom":
+            report_path = reports / "build-image-0.cdx.json"
+        report = json.loads(report_path.read_text())
+        if change in {"package", "location"}:
+            report["Results"][1]["Vulnerabilities"][0]["PkgName" if change == "package" else "PkgPath"] = "other"
+        elif change in {"source-inventory", "os-inventory"}:
+            report["Results"].pop(0)
+            expected = "inventory"
+        else:
+            report["components"] = []
+            expected = "SBOM component inventory"
+        security.write_json(report_path, report)
+        summary["files"][report_path.name] = security.checksum(report_path)
+        security.write_json(reports / "scan-summary.json", summary)
+    with pytest.raises(ValueError, match=expected):
         security.verify_reports(candidate, reports, manifest)
 
 
@@ -381,48 +551,90 @@ def test_scan_failure_reports_the_cause_and_preserves_the_failed_record(tmp_path
     assert summary["errors"] == ["Candidate checksum does not match: workspace-r.tar"]
 
 
-@pytest.mark.parametrize("failure", ["scanner", "inventory", "sbom", "external"])
+@pytest.mark.parametrize("failure", ["scanner", "inventory", "sbom", "external", "audit"])
 def test_scan_failures_retain_reports_and_block_publication(tmp_path, monkeypatch, external_source, failure):
     candidate, reports = tmp_path / "candidate", tmp_path / "reports"
     manifest = {"commit": "a" * 40, "image_digest": "sha256:" + "b" * 64, "build_images": {}, "coverage_limits": []}
     security.write_json(candidate / "security-manifest.json", manifest)
     if failure == "external":
         security.write_json(external_source / "scripts/external/components.json", [])
-    with tarfile.open(candidate / "source.tar.gz", "w:gz") as bundle:
-        for path in external_source.rglob("*"):
-            if path.is_file():
-                bundle.add(path, arcname=str(path.relative_to(external_source)))
+    save_test_source(external_source, candidate)
     monkeypatch.setattr(security, "verify", lambda _candidate: manifest)
     monkeypatch.setattr(security, "load_vulnerability_exceptions", dict)
     monkeypatch.setattr(security, "tool_versions", lambda *_args: None)
 
     def run(arguments, **_kwargs: object) -> None:
         output = Path(arguments[arguments.index("--output") + 1])
-        if failure == "scanner" or "convert" in arguments:
+        if failure == "scanner":
             raise subprocess.CalledProcessError(1, [str(argument) for argument in arguments])
-        report = {} if failure == "inventory" else {"Metadata": {"OS": {"Family": "alpine"}}, "Results": [{"Packages": [{"Name": "test"}]}]}
+        if "convert" in arguments:
+            security.write_json(output, {"bomFormat": "CycloneDX", "components": [] if failure == "sbom" else [{"name": "test"}]})
+            return
+        report = {} if failure == "inventory" else scan_report("source" if "fs" in arguments else "runtime")
         security.write_json(output, report)
 
+    def audit(_source, target, _exceptions) -> tuple[list, list]:
+        if failure == "audit":
+            message = "Native dependency audit failed"
+            raise ValueError(message)
+        security.write_json(
+            target / "npm-audit.json", {key: {"vulnerabilities": {}} for key in ("workspace_ui/management", "scripts/external")}
+        )
+        return [], []
+
     monkeypatch.setattr(security, "run", run)
+    monkeypatch.setattr(security, "audit_sources", audit)
     with pytest.raises(ValueError, match="Candidate security policy failed"):
         security.scan(candidate, reports)
     summary = json.loads((reports / "scan-summary.json").read_text())
     assert summary["passed"] is False
     assert summary["errors"]
+    assert summary["files"]["summary.md"] == security.checksum(reports / "summary.md")
+    if failure != "external":
+        assert set(summary["scopes"]) == {"runtime", "source", "native-audits"}
     if failure in {"inventory", "sbom"}:
         assert summary["files"]["image.json"] == security.checksum(reports / "image.json")
+        assert summary["files"]["source.json"] == security.checksum(reports / "source.json")
     with pytest.raises(ValueError, match="complete passing scan record"):
         security.verify_reports(candidate, reports, manifest)
 
 
-@pytest.mark.parametrize("name", ["image", "build-image-0", "source"])
-def test_only_source_inventories_can_omit_the_operating_system(name):
-    report = {"Results": [{"Packages": [{"Name": "package"}]}]}
-    if name == "source":
-        security.inventory(report, name)
+@pytest.mark.parametrize("scope", ["runtime", "build-api.tar", "build-ui.tar", "source"])
+def test_only_source_inventories_can_omit_the_operating_system(scope):
+    report = scan_report(scope)
+    report.pop("Metadata", None)
+    if scope == "source":
+        security.inventory(report, scope)
     else:
-        with pytest.raises(ValueError, match="Missing image OS inventory"):
-            security.inventory(report, name)
+        with pytest.raises(ValueError, match="image OS inventory"):
+            security.inventory(report, scope)
+
+
+@pytest.mark.parametrize("change", ["family", "version", "class", "type", "target", "packages", "native"])
+@pytest.mark.parametrize("scope", ["runtime", "build-api.tar", "build-ui.tar"])
+def test_image_inventories_require_alpine_packages_and_native_dependencies(scope, change):
+    report = scan_report(scope)
+    security.inventory(report, scope)
+    if change in {"family", "version"}:
+        report["Metadata"]["OS"].pop("Family" if change == "family" else "Name")
+    elif change == "native":
+        report["Results"].pop(1)
+    else:
+        key = {"class": "Class", "type": "Type", "target": "Target", "packages": "Packages"}[change]
+        report["Results"][0].pop(key)
+    with pytest.raises(ValueError, match="inventory"):
+        security.inventory(report, scope)
+
+
+@pytest.mark.parametrize("target", ["uv.lock", "scripts/external/package-lock.json", "workspace_ui/management/package-lock.json"])
+@pytest.mark.parametrize("change", ["target", "type", "packages"])
+def test_source_inventories_require_each_dependency_target(target, change):
+    report = scan_report("source")
+    security.inventory(report, "source")
+    result = next(item for item in report["Results"] if item["Target"] == target)
+    result.pop({"target": "Target", "type": "Type", "packages": "Packages"}[change])
+    with pytest.raises(ValueError, match="Missing dependency inventory"):
+        security.inventory(report, "source")
 
 
 def test_source_archive_cannot_write_outside_its_destination(tmp_path):
@@ -489,10 +701,7 @@ def test_verification_reapplies_the_current_vulnerability_policy(
     candidate.mkdir()
     source = external_source
     security.write_json(source / "workspace_ui/management/package-lock.json", {"packages": {}})
-    with tarfile.open(candidate / "source.tar.gz", "w:gz") as bundle:
-        for path in source.rglob("*"):
-            if path.is_file():
-                bundle.add(path, arcname=str(path.relative_to(source)))
+    save_test_source(source, candidate)
     manifest = {"build_images": security.BUILD_IMAGES}
     security.write_json(candidate / "security-manifest.json", manifest)
     identity = {"Target": "runtime", "VulnerabilityID": "CVE-test", "PkgName": "package", "InstalledVersion": "1"}
@@ -507,11 +716,13 @@ def test_verification_reapplies_the_current_vulnerability_policy(
         reports / "npm-audit.json", {key: {"vulnerabilities": {}} for key in ("workspace_ui/management", "scripts/external")}
     )
     for name in ("image", "source", "build-image-0", "build-image-1"):
-        report = {"Metadata": {"OS": {"Family": "debian"}}, "Results": [{"Target": "runtime", "Packages": [{"Name": "package"}]}]}
+        scope = {"image": "runtime", "source": "source", "build-image-0": "build-api.tar", "build-image-1": "build-ui.tar"}[name]
+        report = scan_report(scope)
         if name == "image":
             report["Results"][0]["Vulnerabilities"] = [{**identity, "Severity": severity}]
         security.write_json(reports / f"{name}.json", report)
         security.write_json(reports / f"{name}.cdx.json", {"bomFormat": "CycloneDX", "components": [{"name": "package"}]})
+    (reports / "summary.md").write_text("Security scan summary")
     security.write_json(
         reports / "scan-summary.json",
         {
