@@ -40,12 +40,11 @@ workflow scans supported published releases without rebuilding them. Missing rel
 evidence fails the scheduled scan. A failed daily scan needs a maintainer's
 assessment and follow-up.
 
-| Finding | Result |
-| --- | --- |
-| CRITICAL, or HIGH with a fix | Block unless an active build-image exception applies |
-| HIGH without a fix | Report separately; acceptance needs an owner, reason, mitigation, and review date |
-| MEDIUM, LOW, UNKNOWN | Retain in reports |
-| Unsupported image OS, scanner error, missing inventory/report/SBOM, audit failure, or secret finding | Block |
+CRITICAL and HIGH findings block release until fixed or covered by a current
+risk acceptance. All findings stay in the reports.
+
+Secret findings, unsupported image OS, failed checks, and missing required
+inventories, reports, or SBOMs also block release.
 
 Tests use sample data and mocked Kubernetes. They do not verify a live provider
 deployment or browser login. Scanners can miss vendored or dynamically loaded
@@ -55,14 +54,13 @@ Checksums identify content, not trusted build origin. Maintainers use the
 
 ### Temporary vulnerability exceptions
 
-The [exception record](scripts/vulnerability-exceptions.json) lists accepted
-advisories, the owner, reason, mitigation, and review period. The current
-exception is limited to the reviewed npm-bundled tar package in the UI build
-image. It requires the exact recorded build inputs and package identity.
-Other copies, unlisted advisories, and mismatched or missing evidence stay
-subject to the normal policy.
+Each acceptance names the finding, its owner, the reason, and an expiry date.
+Explain the mitigation, or why none is available. Limit acceptance to the
+reviewed image or dependencies.
 
-Acceptance starts on `accepted_on` and ends at the start of `expires_on`, in
-UTC. Publication rechecks the current policy and expiry; a policy change
-requires another scan. Reports retain accepted blockers separately from
-unfixed HIGH findings. Exceptions do not repair packages or waive other checks.
+CI checks the current records and expiry before publication. Acceptance ends
+at the start of the expiry date in UTC. Review it before renewal.
+
+The [current acceptance](scripts/vulnerability-exceptions.json) covers only
+the reviewed npm-bundled tar package in the UI build image. It requires the
+recorded build inputs, package identity, and listed advisories.

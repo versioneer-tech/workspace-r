@@ -150,7 +150,7 @@ def test_release_lookup_failure_does_not_create_a_draft(monkeypatch):
 
 @pytest.mark.parametrize(
     "severity, fixed, blocks",
-    [("CRITICAL", "", True), ("HIGH", "2", True), ("HIGH", "", False), ("HIGH", "  ", False), ("MEDIUM", "2", False)],
+    [("CRITICAL", "", True), ("HIGH", "2", True), ("HIGH", "", True), ("HIGH", "  ", True), ("MEDIUM", "2", False)],
 )
 def test_artifact_vulnerability_policy(severity, fixed, blocks):
     report = {
@@ -381,13 +381,15 @@ def test_acceptances_and_unfixed_high_findings_do_not_overlap(tmp_path, exceptio
         {**result["Vulnerabilities"][0], "Severity": severity, "FixedVersion": fixed}
         for severity, fixed in (("CRITICAL", ""), ("HIGH", "8.0.0"), ("HIGH", ""))
     ]
+    result["Vulnerabilities"].append({**result["Vulnerabilities"][-1], "VulnerabilityID": "CVE-2026-99999"})
     errors, deferred = security.policy(
         tar_report, exceptions, date(2026, 12, 2), scope="build-ui.tar", build_inputs=exception_policy["exceptions"][0]
     )
     assessment = security.finding_summary(tar_report, errors, deferred)
-    assert assessment == {"passed": True, "errors": [], "blockers": 0, "accepted_blockers": 2, "unfixed_high": 1}
-    assert [item["accepted"] for item in deferred] == [True, True, False]
-    assert len(result["Vulnerabilities"]) == 3
+    assert len(errors) == 1
+    assert assessment == {"passed": False, "errors": errors, "blockers": 1, "accepted_blockers": 3, "unfixed_high": 1}
+    assert [item["accepted"] for item in deferred] == [True, True, True, False]
+    assert len(result["Vulnerabilities"]) == 4
 
 
 @pytest.fixture
@@ -499,11 +501,11 @@ def test_image_acceptance_is_retained_and_rechecked_during_publication(tmp_path,
     candidate, reports, manifest = accepted_candidate
     summary = json.loads((reports / "scan-summary.json").read_text())
     assert summary["passed"] is True
-    assert len(summary["accepted"]) == len(summary["unfixed_high"]) == 1
-    assert summary["accepted"][0]["accepted"] is True
-    assert summary["unfixed_high"][0]["accepted"] is False
-    assert summary["scopes"]["build-ui.tar"]["accepted_blockers"] == 1
-    assert summary["scopes"]["build-ui.tar"]["unfixed_high"] == 1
+    assert len(summary["accepted"]) == 2
+    assert all(finding["accepted"] for finding in summary["accepted"])
+    assert summary["unfixed_high"] == []
+    assert summary["scopes"]["build-ui.tar"]["accepted_blockers"] == 2
+    assert summary["scopes"]["build-ui.tar"]["unfixed_high"] == 0
     build_report = reports / "build-image-0.json"
     assert len(json.loads(build_report.read_text())["Results"][1]["Vulnerabilities"]) == 2
     (tmp_path / "Dockerfile").write_text("unrelated live checkout")
@@ -693,10 +695,8 @@ def test_dirty_candidate_cannot_be_published(monkeypatch, tmp_path):
         release.publish("example/workspace-r", "1.0.0", "a" * 40, tmp_path, tmp_path, "1", "2")
 
 
-@pytest.mark.parametrize("severity, blocks", [("CRITICAL", True), ("HIGH", False)])
-def test_verification_reapplies_the_current_vulnerability_policy(
-    tmp_path, monkeypatch, exception_policy, severity, blocks, external_source
-):
+@pytest.mark.parametrize("severity, fixed", [("CRITICAL", ""), ("HIGH", ""), ("HIGH", "2")])
+def test_verification_reapplies_the_current_vulnerability_policy(tmp_path, monkeypatch, exception_policy, severity, fixed, external_source):
     candidate, reports = tmp_path / "candidate", tmp_path / "reports"
     candidate.mkdir()
     source = external_source
@@ -719,7 +719,7 @@ def test_verification_reapplies_the_current_vulnerability_policy(
         scope = {"image": "runtime", "source": "source", "build-image-0": "build-api.tar", "build-image-1": "build-ui.tar"}[name]
         report = scan_report(scope)
         if name == "image":
-            report["Results"][0]["Vulnerabilities"] = [{**identity, "Severity": severity}]
+            report["Results"][0]["Vulnerabilities"] = [{**identity, "Severity": severity, "FixedVersion": fixed}]
         security.write_json(reports / f"{name}.json", report)
         security.write_json(reports / f"{name}.cdx.json", {"bomFormat": "CycloneDX", "components": [{"name": "package"}]})
     (reports / "summary.md").write_text("Security scan summary")
@@ -731,10 +731,7 @@ def test_verification_reapplies_the_current_vulnerability_policy(
             "files": {path.name: security.checksum(path) for path in reports.iterdir()},
         },
     )
-    if blocks:
-        with pytest.raises(ValueError, match="current security policy"):
-            security.verify_reports(candidate, reports, manifest)
-    else:
+    with pytest.raises(ValueError, match="current security policy"):
         security.verify_reports(candidate, reports, manifest)
 
 
@@ -759,3 +756,23 @@ def test_check_selection_is_conservative(paths, expected):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert module.documentation_only(paths) is expected
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_native_audit_high_blocks_regardless_of_fix_availability(tmp_path, fixed):
+    audits = {}
+    for directory in ("workspace_ui/management", "scripts/external"):
+        security.write_json(tmp_path / directory / "package-lock.json", {"packages": {"node_modules/test-package": {"version": "1.0"}}})
+        audits[directory] = {"vulnerabilities": {}}
+    audits["workspace_ui/management"]["vulnerabilities"] = {
+        "test-package": {"severity": "high", "nodes": ["node_modules/test-package"], "fixAvailable": fixed}
+    }
+    report = {"Results": security.audit_findings(tmp_path, audits)}
+    errors, findings = security.policy(report, {}, date(2026, 12, 16))
+    assert len(errors) == 1
+    assert len(findings) == (0 if fixed else 1)
+    assert all(finding["accepted"] is False for finding in findings)
+    assessment = security.finding_summary(report, errors, findings)
+    assert assessment["blockers"] == 1
+    assert assessment["unfixed_high"] == int(not fixed)
+    assert assessment["accepted_blockers"] == 0

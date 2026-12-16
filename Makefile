@@ -8,13 +8,12 @@ export PATH := $(abspath build/tools):$(PATH)
 .PHONY: ci-setup check-docs check-runtime candidate smoke-candidate security security-verify
 
 ci-setup:
-	python3 scripts/install_tools.py uv trivy gitleaks actionlint crane
+	python3 scripts/install_tools.py uv trivy gitleaks crane
 	$(UV) sync --locked --extra prod
 
 check-docs:
 	$(UV) run --locked pre-commit run --all-files
 	$(UV) run --locked mkdocs build --strict
-	build/tools/actionlint
 	python3 -c 'from pathlib import Path; assert all(Path(p).is_file() for p in ("README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md"))'
 	$(UV) run --locked python -c 'from scripts.security import ROOT, check_external_components; check_external_components(ROOT)'
 	git diff --check

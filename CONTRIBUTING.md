@@ -36,9 +36,9 @@ make candidate smoke-candidate security security-verify \
 ```
 
 Candidates need a clean worktree. `CANDIDATE_FLAGS=--allow-dirty` permits local
-checks but prevents publication. Review `summary.md` for findings, errors, and
-exception expiry. Keep failed reports for assessment; do not renew exceptions
-to make checks pass. Publication rechecks the policy checksum and review period.
+checks but prevents publication. Read `summary.md` for findings and errors.
+Keep failed reports for review and follow the
+[risk acceptance policy](SECURITY.md#temporary-vulnerability-exceptions).
 
 [Dependabot](.github/dependabot.yml) checks images daily and language, Actions,
 and hook updates monthly. Review the weekly fixed-tool and daily image reports.

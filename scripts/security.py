@@ -318,7 +318,7 @@ def ui_build_inputs(source: Path) -> dict[str, str]:
 
 
 def blocking_finding(item: dict[str, Any]) -> bool:
-    return item.get("Severity") == "CRITICAL" or (item.get("Severity") == "HIGH" and bool((item.get("FixedVersion") or "").strip()))
+    return item.get("Severity") in {"CRITICAL", "HIGH"}
 
 
 def npm_bundled_tar(result: dict[str, Any], item: dict[str, Any]) -> bool:
@@ -370,7 +370,7 @@ def policy(
                 accepted = bool(blocks and active and item.get("VulnerabilityID") in acceptance["cves"] and npm_bundled_tar(result, item))
                 if blocks and not accepted:
                     errors.append(str(identity))
-                else:
+                if accepted or (severity == "HIGH" and not fix_available):
                     deferred.append(
                         {
                             **identity,
@@ -518,7 +518,7 @@ def write_scan_summary(reports: Path, summary: dict[str, Any]) -> None:
         "",
         "Result: **" + ("PASS" if summary["passed"] else "FAIL") + "**",
         "",
-        "Counts are package occurrences. Unavailable counts are shown as unknown.",
+        "Counts are package occurrences; unfixed HIGH excludes accepted blockers. Unavailable counts are unknown.",
         "",
         "| Scope | Result | Blockers | Accepted blockers | Unfixed HIGH | Exception expiry (UTC) |",
         "| --- | --- | ---: | ---: | ---: | --- |",
