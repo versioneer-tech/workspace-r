@@ -14,6 +14,7 @@ export function otherConnections(connections: readonly Connection[], stores: rea
   return connections.filter(connection =>
     connection.type !== 'vcluster' &&
     connection.type !== 'qdrant' &&
+    connection.type !== 's3-export' &&
     !(showBuckets && connection.type === 's3' && connection.name === 'primary') &&
     !assigned.has(connection)
   )

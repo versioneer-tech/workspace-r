@@ -51,7 +51,7 @@ COPY workspace_ui/management ./
 RUN --network=none npm rebuild
 
 FROM ui-source AS ui-test
-RUN apk add --no-cache bash rsync
+RUN apk add --no-cache bash rsync python3
 COPY workspace_ui/luigi-shell /ui/luigi-shell
 COPY workspace_ui/build_dist.sh /ui/build_dist.sh
 RUN npm test && npm run lint

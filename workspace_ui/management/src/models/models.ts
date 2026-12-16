@@ -8,11 +8,13 @@ export type UserPermission =
   | 'VIEW_STORES'
   | 'VIEW_VCLUSTERS'
   | 'VIEW_VOLUMES'
+  | 'VIEW_EXPORTS'
   | 'MANAGE_BUCKETS'
   | 'MANAGE_MEMBERS'
   | 'MANAGE_STORES'
   | 'MANAGE_VCLUSTERS'
   | 'MANAGE_VOLUMES'
+  | 'MANAGE_EXPORTS'
 
 export type StoreType = 'database' | 'cache'
 
@@ -42,6 +44,8 @@ export interface Connection {
   endpoint?: string
   region?: string
   expiration?: string
+  public?: boolean
+  signing_id?: string
   names?: string[]
   instance?: string
   group?: string
@@ -152,6 +156,9 @@ export interface Datalab {
   vclusters?: VCluster[]
   volumes?: Volume[]
   endpoints?: { name: string; url?: string; ready: boolean }[]
+  data?: { enabled: boolean; ready: boolean; read_only: boolean; url?: string }
+  exports?: S3Export[]
+  resource_version?: string
   connections?: Connection[]
   oauth2?: OAuth2Connection[]
 }
@@ -193,6 +200,31 @@ export interface WorkspaceEditUI {
   stores: Store[]
   vclusters: VCluster[]
   volumes: Volume[]
+  exports: S3Export[]
+  datalab_version?: string | undefined
+}
+
+export interface ExportSource {
+  bucket: string
+  prefix: string
+}
+
+export interface ExportCreate {
+  name: string
+  source: ExportSource
+  public: boolean
+  catalog_name?: string
+}
+
+export interface S3Export {
+  name: string
+  public: boolean
+  ready: boolean
+  state: 'preparing' | 'ready' | 'removing'
+  source?: ExportSource
+  catalog_name?: string
+  http?: { ready: boolean; share_url?: string; catalog_url?: string }
+  s3?: { ready: boolean; endpoint_url?: string; bucket: string; region?: string; signing_id?: string }
 }
 
 export interface WorkspaceEdit {

@@ -9,7 +9,7 @@ not grant access.
 | Role | Access |
 | --- | --- |
 | `ws_access` | View resources and read service and OAuth2 client credentials. |
-| `ws_admin` | The same access, plus workspace resource management. |
+| `ws_admin` | The same access, plus workspace resource management, including export creation and removal. |
 | `ws_api` | Read connection metadata and permitted service credentials. No resource management. |
 | `workspace-api:admin` | Create, delete, and manage workspaces globally. Does not supply workspace or profile roles. |
 
@@ -82,7 +82,7 @@ Request `resolve_connections=s3-export:project-a` with role `s3_project-a`:
 | `scope` | `ws-alice:s3_project-a`. |
 | `credentials.AWS_ACCESS_KEY_ID`, `credentials.AWS_SECRET_ACCESS_KEY` | Public signing identifier `ws-alice.s3.project-a`. |
 | `credentials.AWS_SESSION_TOKEN` | The caller's signed, unexpired access token. |
-| `endpoint`, `region` | Ready proxy endpoint and `us-east-1`; also returned as `AWS_ENDPOINT_URL` and `AWS_REGION`. |
+| `endpoint`, `region` | Published S3 endpoint and optional storage region; also returned as `AWS_ENDPOINT_URL` and `AWS_REGION`. |
 | `expiration` | Token expiry as a UTC timestamp. |
 
 The token needs both workspace and API audiences. Exports have no Secret reference

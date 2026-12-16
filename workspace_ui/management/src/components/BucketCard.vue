@@ -17,6 +17,9 @@
             </q-badge>
           </div>
         </q-item-section>
+        <q-item-section v-if="canReadCredentials" side>
+          <S3CommandButton :options="commandOptions(bucket.name)" />
+        </q-item-section>
       </q-item>
     </q-list>
     <template v-if="canReadCredentials">
@@ -30,7 +33,11 @@
 <script setup lang="ts">
 import type { BucketNew, Connection } from '@/models/models'
 import ConnectionList from '@/components/ConnectionList.vue'
-defineProps<{ buckets: BucketNew[]; connections: Connection[]; workspaceName: string; canReadCredentials: boolean }>()
+import S3CommandButton from '@/components/S3CommandButton.vue'
+import { bucketCommandOptions } from '@/services/awsCli'
+const props = defineProps<{ buckets: BucketNew[]; connections: Connection[]; workspaceName: string; canReadCredentials: boolean }>()
+
+const commandOptions = (bucket: string) => bucketCommandOptions(bucket, props.connections)
 </script>
 
 <style scoped>

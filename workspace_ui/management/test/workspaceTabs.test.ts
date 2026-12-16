@@ -28,3 +28,9 @@ test('shows an empty Volumes tab when the Datalab and volume permission are avai
   assert.deepEqual(availableManagementTabs(['VIEW_VOLUMES'], false, true, [], []), ['volumes'])
   assert.deepEqual(availableManagementTabs(['VIEW_VOLUMES'], false, false, [], []), [])
 })
+
+test('export management is available without storage or existing exports and requires permission', () => {
+  assert.deepEqual(availableManagementTabs(['VIEW_EXPORTS'], false, true, [], []), ['exports'])
+  assert.deepEqual(availableManagementTabs(['VIEW_EXPORTS'], true, false, [], []), [])
+  assert.deepEqual(availableManagementTabs([], false, true, [], []), [])
+})

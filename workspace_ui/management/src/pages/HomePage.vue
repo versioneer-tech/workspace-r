@@ -52,6 +52,8 @@
         :stores="ws.datalab.stores" :connections="connections"
         :workspace-name="ws.name" :can-read-credentials="canSeeConnections"
       />
+      <ExportsCard v-if="canSeeExports && ws.datalab?.exports?.length"
+        :exports="ws.datalab.exports" :workspace-name="ws.name" :oauth2="ws.datalab.oauth2 ?? []" />
       <q-card v-if="canSeeConnections && virtualClusters.length" class="q-mb-md">
         <q-card-section class="row items-center q-py-sm">
           <div class="text-subtitle1">Virtual clusters</div>
@@ -82,20 +84,21 @@
         </q-card-section>
         <q-separator />
         <q-list dense separator>
-          <q-item v-for="client in ws.datalab.oauth2" :key="client.name">
-            <q-item-section>
-              <q-item-label>{{ client.name }}</q-item-label>
-              <q-item-label caption>{{ client.issuer_url }}</q-item-label>
-              <template v-if="userStore.canViewOAuth2Credentials">
-                <q-expansion-item v-if="client.credentials" label="Credentials" dense>
-                  <CredentialValues :credentials="client.credentials" :download-name="client.name" />
-                </q-expansion-item>
-                <q-item-label v-else caption>
-                  {{ !client.ready ? 'Client is still being prepared.' : client.resolution_error ? 'Client secret is not available. Reload the page to try again.' : 'Client secret is not loaded.' }}
-                </q-item-label>
-              </template>
-            </q-item-section>
-          </q-item>
+          <q-expansion-item v-for="client in ws.datalab.oauth2" :key="client.name" dense
+            :disable="!userStore.canViewOAuth2Credentials" toggle-aria-label="Show OAuth2 client details">
+            <template #header>
+              <q-item-section>
+                <q-item-label>{{ client.name }}</q-item-label>
+                <q-item-label caption>{{ client.issuer_url }}</q-item-label>
+              </q-item-section>
+            </template>
+            <template v-if="userStore.canViewOAuth2Credentials">
+              <CredentialValues v-if="client.credentials" :credentials="client.credentials" :download-name="client.name" />
+              <div v-else class="q-pa-md text-grey-7">
+                {{ !client.ready ? 'Client is still being prepared.' : client.resolution_error ? 'Client secret is not available. Reload the page to try again.' : 'Client secret is not loaded.' }}
+              </div>
+            </template>
+          </q-expansion-item>
         </q-list>
       </q-card>
 
@@ -113,6 +116,7 @@ import type { Workspace } from '@/models/models'
 import ConnectionList from '@/components/ConnectionList.vue'
 import BucketCard from '@/components/BucketCard.vue'
 import StoreCard from '@/components/StoreCard.vue'
+import ExportsCard from '@/components/ExportsCard.vue'
 import CredentialValues from '@/components/CredentialValues.vue'
 import { otherConnections } from '@/services/dashboardConnections'
 import { useUserStore } from '@/stores/userStore'
@@ -125,6 +129,7 @@ const userStore = useUserStore()
 const canSeeMembers = computed(() => userStore.canViewMembers && !!ws.value?.datalab?.available)
 const canSeeBuckets = computed(() => userStore.canViewBuckets && !!ws.value?.storage?.available)
 const canSeeStores = computed(() => userStore.canViewStores && !!ws.value?.datalab?.available)
+const canSeeExports = computed(() => userStore.hasPermission('VIEW_EXPORTS') && !!ws.value?.datalab?.available)
 const canSeeConnections = computed(() => userStore.canViewConnectionCredentials && !!ws.value?.datalab?.available)
 const connections = computed(() => ws.value?.datalab?.connections ?? [])
 const bucketConnections = computed(() => connections.value.filter(connection => connection.type === 's3' && connection.name === 'primary'))
@@ -135,7 +140,7 @@ const serviceConnections = computed(() => {
     canSeeStores.value ? ws.value?.datalab?.stores ?? [] : [],
     canSeeBuckets.value && !!ws.value?.storage?.buckets?.length,
   )
-  const labels: Record<string, string> = { s3: 'S3', postgres: 'PostgreSQL', valkey: 'Valkey' }
+  const labels: Record<string, string> = { s3: 'S3', postgres: 'PostgreSQL', valkey: 'Valkey', registry: 'OCI registry' }
   return [...new Set(remaining.map(connection => connection.type))].map(type => ({
     label: labels[type] ?? type,
     connections: remaining.filter(connection => connection.type === type),

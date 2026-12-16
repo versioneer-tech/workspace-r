@@ -21,6 +21,15 @@
           viewUrl: frontendUrl + '#/management',
         });
       }
+      const data = workspace.datalab?.data;
+      if (data?.enabled === true) {
+        const ready = data.ready === true && !!data.url;
+        children.push({
+          pathSegment: 'data-browsing', label: 'Data Browsing', icon: 'folder-blank',
+          statusBadge: { label: ready ? 'Ready' : 'Not ready yet', type: ready ? 'positive' : 'neutral' },
+          ...(ready ? { externalLink: { url: data.url } } : { onNodeActivation: () => false }),
+        });
+      }
       for (const endpoint of endpointsData) {
         children.push({
           category: { label: 'Links', icon: 'link' },

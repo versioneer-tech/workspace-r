@@ -37,11 +37,13 @@ class UserPermission(enum.StrEnum):
     VIEW_STORES = "VIEW_STORES"
     VIEW_VCLUSTERS = "VIEW_VCLUSTERS"
     VIEW_VOLUMES = "VIEW_VOLUMES"
+    VIEW_EXPORTS = "VIEW_EXPORTS"
     MANAGE_MEMBERS = "MANAGE_MEMBERS"
     MANAGE_BUCKETS = "MANAGE_BUCKETS"
     MANAGE_STORES = "MANAGE_STORES"
     MANAGE_VCLUSTERS = "MANAGE_VCLUSTERS"
     MANAGE_VOLUMES = "MANAGE_VOLUMES"
+    MANAGE_EXPORTS = "MANAGE_EXPORTS"
 
 
 class StoreType(enum.StrEnum):
@@ -62,6 +64,7 @@ ROLE_TO_PERMISSIONS: dict[str, set[UserPermission]] = {
         UserPermission.VIEW_STORES,
         UserPermission.VIEW_VCLUSTERS,
         UserPermission.VIEW_VOLUMES,
+        UserPermission.VIEW_EXPORTS,
     },
     "ws_api": {
         UserPermission.VIEW_CONNECTION_CREDENTIALS,
@@ -74,11 +77,13 @@ ROLE_TO_PERMISSIONS: dict[str, set[UserPermission]] = {
         UserPermission.VIEW_STORES,
         UserPermission.VIEW_VCLUSTERS,
         UserPermission.VIEW_VOLUMES,
+        UserPermission.VIEW_EXPORTS,
         UserPermission.MANAGE_MEMBERS,
         UserPermission.MANAGE_BUCKETS,
         UserPermission.MANAGE_STORES,
         UserPermission.MANAGE_VCLUSTERS,
         UserPermission.MANAGE_VOLUMES,
+        UserPermission.MANAGE_EXPORTS,
     },
 }
 
@@ -211,6 +216,8 @@ class Connection(CredentialReference):
     names: list[str] = Field(default_factory=list)
     scope: str | None = Field(None, description="Optional OAuth scope for an S3 export.")
     bucket: str | None = Field(None, description="Virtual bucket of an S3 export.")
+    public: bool | None = None
+    signing_id: str | None = None
     expiration: datetime | None = Field(None, description="Expiration of proxy session credentials (UTC, RFC3339).")
 
 
@@ -701,6 +708,97 @@ class Endpoint(BaseModel):
     ready: bool = Field(False, description="Whether the provider reports a usable endpoint URL.")
 
 
+EXPORT_NAME_PATTERN = r"^[a-z][a-z0-9-]{1,38}[a-z0-9]$"
+EXPORT_RESERVED_NAMES = frozenset(
+    {"api", "oauth2", "static", "health", "metrics", "ping", "ready", "login", "share", "shares", "files", "settings"}
+)
+
+
+def validate_export_name(value: str) -> str:
+    if not re.fullmatch(EXPORT_NAME_PATTERN, value) or value in EXPORT_RESERVED_NAMES:
+        message = "Use a non-reserved name of 3-40 lowercase letters, digits, or hyphens, starting with a letter."
+        raise ValueError(message)
+    return value
+
+
+class ExportSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bucket: str = Field(min_length=3, max_length=63, pattern=r"^[a-z0-9][a-z0-9.-]*[a-z0-9]$")
+    prefix: str = Field("", max_length=1024)
+
+    @field_validator("bucket")
+    @classmethod
+    def valid_bucket(cls, value: str) -> str:
+        if ".." in value or re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", value):
+            message = "Use an S3 bucket name, without consecutive dots or an IP address."
+            raise ValueError(message)
+        return value
+
+    @field_validator("prefix")
+    @classmethod
+    def valid_prefix(cls, value: str) -> str:
+        if (
+            len(value.encode()) > 1024
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)
+            or "\\" in value
+            or value.startswith("/")
+            or (value and not value.endswith("/"))
+            or "//" in value
+            or any(part in {".", ".."} for part in value.split("/"))
+        ):
+            message = "Use an empty prefix or a relative path ending in /, without empty or dot segments."
+            raise ValueError(message)
+        return value
+
+
+class ExportCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=3, max_length=40, pattern=EXPORT_NAME_PATTERN)
+    source: ExportSource
+    public: bool = Field(False, strict=True)
+    catalog_name: str = Field("", strict=True, description="Relative path of the STAC GeoParquet file; empty disables the catalog.")
+
+    _name = field_validator("name")(validate_export_name)
+
+
+class ExportRemoval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirmation_name: str
+    resource_version: str = Field(min_length=1)
+
+
+class ExportHTTP(BaseModel):
+    ready: bool = False
+    share_url: str | None = None
+    catalog_url: str | None = None
+
+
+class ExportS3(BaseModel):
+    ready: bool = False
+    endpoint_url: str | None = None
+    bucket: str
+    region: str | None = None
+    signing_id: str | None = None
+
+
+class S3Export(BaseModel):
+    name: str
+    public: bool = False
+    ready: bool = False
+    state: Literal["preparing", "ready", "removing"] = "preparing"
+    source: ExportSource | None = Field(default=None, description="Declared source; management responses only.")
+    catalog_name: str | None = Field(default=None, description="Declared STAC GeoParquet file; management responses only.")
+    http: ExportHTTP | None = None
+    s3: ExportS3 | None = None
+
+
+class DataBrowser(BaseModel):
+    enabled: bool = False
+    ready: bool = False
+    read_only: bool = False
+    url: str | None = None
+
+
 class Datalab(BaseModel):
     """Datalab for a workspace."""
 
@@ -716,6 +814,9 @@ class Datalab(BaseModel):
     vclusters: list[VCluster] = Field(default_factory=list, description="Declared virtual clusters and additional access profiles.")
     volumes: list[Volume] = Field(default_factory=list, description="Named volumes and binding availability.")
     endpoints: list[Endpoint] = Field(default_factory=list, description="Published browser endpoints.")
+    data: DataBrowser | None = Field(default=None, description="Published data browser availability and address.")
+    exports: list[S3Export] = Field(default_factory=list, description="Read-only exports and their published readiness.")
+    resource_version: str | None = Field(default=None, description="Datalab version for confirmed management operations.")
     connections: list[Connection] = Field(default_factory=list, description="Published workspace connections.")
     oauth2: list[OAuth2Connection] = Field(default_factory=list, description="Published workspace OAuth2 clients.")
 

@@ -10,7 +10,7 @@ membership; ask the platform operator if a service is not ready or reachable.
 
 1. Open your workspace dashboard and download the built-in `cluster-admin`
    kubeconfig for the required virtual cluster. Its helper needs Python 3.
-2. Copy the client secret under **OAuth2 → Credentials** to a private file
+2. Expand the client row under **OAuth2** and copy its client secret to a private file
    containing only its value. Restrict its permissions to your account.
 3. Run kubectl and approve the device login in your browser:
 

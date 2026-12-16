@@ -17,23 +17,26 @@ type Element = {
   text?: string
 }
 
-function mountTab(file: string, props: Record<string, unknown>, canManage = true) {
+function mountTab(file: string, props: Record<string, unknown>, canManage = true, permissions?: string[]) {
   const requests: { method: string; args: any[] }[] = []
   const notifications: any[] = []
   let rejectSave = false
-  const api = Object.fromEntries(['saveMembers', 'saveBuckets', 'saveStores'].map(method => [method, async (...args: any[]) => {
+  const updates: any[] = []
+  const api = Object.fromEntries(['saveMembers', 'saveBuckets', 'saveStores', 'createExport', 'removeExport'].map(method => [method, async (...args: any[]) => {
     requests.push({ method, args })
     if (rejectSave) throw new Error('Save failed')
+    if (method === 'createExport') return { ...args[1], ready: false, state: 'preparing' }
   }]))
   const modules: Record<string, any> = {
     quasar: { useQuasar: () => ({ notify: (message: any) => notifications.push(message) }) },
     '@/services/api': api,
-    '@/stores/userStore': { useUserStore: () => ({ canManageMembers: canManage, canManageBuckets: canManage, canManageStores: canManage }) },
+    '@/stores/userStore': { useUserStore: () => ({ canManageMembers: canManage, canManageBuckets: canManage, canManageStores: canManage,
+      hasPermission: (permission: string) => permissions?.includes(permission) ?? canManage }) },
   }
   function evaluate(source: string) {
     const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
     const exports = {}
-    vm.runInNewContext(output, { exports, crypto, require: loadModule })
+    vm.runInNewContext(output, { exports, crypto, TextEncoder, require: loadModule })
     return exports as any
   }
   function loadModule(name: string): any {
@@ -61,13 +64,16 @@ function mountTab(file: string, props: Record<string, unknown>, canManage = true
     },
     remove: node => { if (node.parent) node.parent.children = node.parent.children.filter(child => child !== node) },
   })
-  const app = renderer.createApp(component, props)
+  const app = renderer.createApp(component, { ...props, 'onUpdate:exports': (value: any[]) => updates.push(value) })
   for (const tag of ['q-space', 'q-btn', 'q-icon', 'q-table', 'q-input', 'q-select', 'q-toggle', 'q-checkbox', 'q-card',
     'q-form', 'q-card-section', 'q-card-actions', 'q-dialog', 'q-banner', 'q-separator', 'q-tooltip', 'q-td', 'q-chip', 'q-btn-toggle', 'q-badge']) {
     app.component(tag, defineComponent({
       inheritAttrs: false,
       setup(_props, { attrs, slots }) {
-        return () => tag === 'q-dialog' && !attrs.modelValue ? null : h(tag, attrs, slots.default?.())
+        return () => tag === 'q-dialog' && !attrs.modelValue ? null : h(tag, attrs, [
+          slots.default?.(),
+          ...(tag === 'q-table' ? (attrs.rows as any[]).flatMap(row => slots['body-cell-actions']?.({ row }) ?? []) : []),
+        ])
       },
     }))
   }
@@ -90,7 +96,7 @@ function mountTab(file: string, props: Record<string, unknown>, canManage = true
     return search(root)
   }
   return {
-    find, requests, notifications,
+    find, requests, notifications, updates,
     failSave: (fail: boolean) => { rejectSave = fail },
     click: async (label: string) => { const button = find('q-btn', label); assert.ok(button); if (!button.props.disable) button.props.onClick?.(); await nextTick() },
     input: async (label: string, value: unknown, tag = 'q-input') => {
@@ -100,6 +106,70 @@ function mountTab(file: string, props: Record<string, unknown>, canManage = true
     unmount: () => app.unmount(),
   }
 }
+
+test('exports validate sources, default to private, and wait for provider status after creation', async () => {
+  const ui = mountTab('ExportsTab', { workspaceName: 'ws-alice', exports: [], buckets: [], resourceVersion: '12' })
+  try {
+    await ui.click('Add export')
+    assert.equal(ui.find('q-input', 'Catalog name (optional)')?.props.modelValue, '')
+    await ui.input('Export name', 'imagery')
+    await ui.input('Source bucket', 'source-data')
+    await ui.input('Source prefix (optional)', '../private/')
+    await ui.submit()
+    assert.equal(ui.requests.length, 0)
+    await ui.input('Source prefix (optional)', 'scenes/')
+    ui.failSave(true)
+    await ui.submit()
+    assert.ok(ui.find('q-dialog'))
+    assert.equal(ui.find('q-input', 'Export name')?.props.modelValue, 'imagery')
+    ui.failSave(false)
+    await ui.submit()
+    assert.equal(ui.find('q-dialog'), undefined)
+    assert.deepEqual(JSON.parse(JSON.stringify(ui.requests.at(-1))), {
+      method: 'createExport', args: ['ws-alice', {
+        name: 'imagery', public: false, source: { bucket: 'source-data', prefix: 'scenes/' }, catalog_name: '',
+      }],
+    })
+    assert.equal(ui.updates.at(-1)[0].state, 'preparing')
+  } finally { ui.unmount() }
+})
+
+test('exports submit the selected catalog file and reset it for the next export', async () => {
+  const ui = mountTab('ExportsTab', { workspaceName: 'ws-alice', exports: [], buckets: [], resourceVersion: '12' })
+  try {
+    await ui.click('Add export')
+    await ui.input('Export name', 'imagery')
+    await ui.input('Source bucket', 'source-data')
+    await ui.input('Catalog name (optional)', 'catalogs/imagery.parquet')
+    await ui.submit()
+    assert.equal(ui.requests[0]?.args[1].catalog_name, 'catalogs/imagery.parquet')
+    assert.equal(ui.updates[0][0].catalog_name, 'catalogs/imagery.parquet')
+    await ui.click('Add export')
+    assert.equal(ui.find('q-input', 'Catalog name (optional)')?.props.modelValue, '')
+  } finally { ui.unmount() }
+})
+
+test('export removal requires the typed name and sends the version captured when the dialog opens', async () => {
+  const props = { workspaceName: 'ws-alice', exports: [{ name: 'imagery', state: 'ready', ready: true, public: false }], buckets: [], resourceVersion: '12' }
+  const ui = mountTab('ExportsTab', props)
+  try {
+    await ui.click('Remove')
+    await ui.input('Enter imagery to confirm', 'other')
+    assert.equal(ui.find('q-btn', 'Remove export')?.props.disable, true)
+    await ui.submit()
+    assert.equal(ui.requests.length, 0)
+    await ui.input('Enter imagery to confirm', 'imagery')
+    await ui.submit()
+    assert.deepEqual(JSON.parse(JSON.stringify(ui.requests[0])), { method: 'removeExport', args: ['ws-alice', 'imagery', 'imagery', '12'] })
+    assert.equal(ui.updates[0][0].state, 'removing')
+    assert.equal(ui.updates[0][0].ready, false)
+  } finally { ui.unmount() }
+  const denied = mountTab('ExportsTab', props, false, ['VIEW_EXPORTS'])
+  try {
+    assert.equal(denied.find('q-btn', 'Add export'), undefined)
+    assert.equal(denied.find('q-btn', 'Remove'), undefined)
+  } finally { denied.unmount() }
+})
 
 for (const tab of [
   { file: 'MembersTab', button: 'Add Member', field: 'Username', key: 'member', method: 'saveMembers',

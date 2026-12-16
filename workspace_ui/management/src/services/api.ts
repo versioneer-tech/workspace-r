@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { VClusterGroup, VClusterGroupCreate, Volume, VolumeBinding, VolumeCreate } from '@/models/models'
+import type { ExportCreate, S3Export, VClusterGroup, VClusterGroupCreate, Volume, VolumeBinding, VolumeCreate } from '@/models/models'
 import type { Bucket, BucketNew, Membership, Store, Workspace, WorkspaceEdit } from '@/models/models'
 
 export function saveMembers(workspaceName: string, memberships: Membership[]) {
@@ -56,4 +56,15 @@ export async function createVolumeBinding(workspace: string, instance: string, b
 
 export async function removeVolumeBinding(workspace: string, instance: string, name: string): Promise<void> {
   await axios.delete(`/workspaces/${encodeURIComponent(workspace)}/vclusters/${encodeURIComponent(instance)}/volume-bindings/${encodeURIComponent(name)}`)
+}
+
+export async function createExport(workspace: string, declaration: ExportCreate): Promise<S3Export> {
+  const response = await axios.post<S3Export>(`/workspaces/${encodeURIComponent(workspace)}/exports`, declaration)
+  return response.data
+}
+
+export async function removeExport(workspace: string, name: string, confirmationName: string, resourceVersion: string): Promise<void> {
+  await axios.delete(`/workspaces/${encodeURIComponent(workspace)}/exports/${encodeURIComponent(name)}`, {
+    data: { confirmation_name: confirmationName, resource_version: resourceVersion },
+  })
 }

@@ -30,7 +30,10 @@ from slugify import slugify
 
 from workspace_api import app, config, templates
 
+from .exports import export_inventory
+from .exports import http_url as _http_url
 from .models import (
+    EXPORT_NAME_PATTERN,
     RESOURCE_NAME_PATTERN,
     Bucket,
     BucketAccessRequest,
@@ -41,11 +44,15 @@ from .models import (
     ConnectionSecretRef,
     CredentialReference,
     Credentials,
+    DataBrowser,
     Datalab,
     Endpoint,
+    ExportCreate,
+    ExportRemoval,
     Membership,
     MembershipRole,
     OAuth2Connection,
+    S3Export,
     Storage,
     Store,
     StoreType,
@@ -656,18 +663,6 @@ def _clean_str(v: object) -> str | None:
     return None
 
 
-def _http_url(value: object) -> str | None:
-    url = _clean_str(value)
-    if url:
-        try:
-            parsed = urlsplit(url)
-            if parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not parsed.password:
-                return url
-        except ValueError:
-            return None
-    return None
-
-
 def _endpoints_from_datalab(datalab: Any) -> list[Endpoint]:
     entries = _datalab_status(datalab).get("endpoints")
     if not isinstance(entries, list):
@@ -679,6 +674,19 @@ def _endpoints_from_datalab(datalab: Any) -> list[Endpoint]:
         url = _http_url(entry.get("url"))
         endpoints.append(Endpoint(name=name, url=url, ready=entry.get("ready") is True and url is not None))
     return endpoints
+
+
+def _data_browser(datalab: Any) -> DataBrowser | None:
+    data = _datalab_status(datalab).get("data")
+    if not isinstance(data, dict):
+        return None
+    enabled = data.get("enabled") is True
+    return DataBrowser(
+        enabled=enabled,
+        ready=enabled and data.get("ready") is True,
+        read_only=data.get("readOnly") is True,
+        url=_http_url(data.get("url")) if enabled else None,
+    )
 
 
 def _matches_connection_selector(connection: CredentialReference, selectors: Sequence[str]) -> bool:
@@ -760,8 +768,8 @@ def _resolve_proxy_connection(connection: Connection, request: Request, workspac
         raise HTTPException(status_code=HTTPStatus.UNAUTHORIZED, detail={"error": "invalid_workspace_token"})
     connection.expiration = datetime.fromtimestamp(claims["exp"], UTC)
     connection.credentials = {
-        "AWS_ACCESS_KEY_ID": f"{workspace_name}.s3.{connection.name}",
-        "AWS_SECRET_ACCESS_KEY": f"{workspace_name}.s3.{connection.name}",
+        "AWS_ACCESS_KEY_ID": connection.signing_id or "",
+        "AWS_SECRET_ACCESS_KEY": connection.signing_id or "",
         "AWS_SESSION_TOKEN": request.state.access_token,
         "AWS_ENDPOINT_URL": connection.endpoint or "",
         "AWS_REGION": connection.region or "",
@@ -769,39 +777,22 @@ def _resolve_proxy_connection(connection: Connection, request: Request, workspac
 
 
 def _s3_export_metadata(datalab: Any, workspace_name: str) -> list[Connection]:
-    published = _datalab_status(datalab).get("s3") or {}
-    declared = ((_to_spec_dict(datalab) or {}).get("s3") or {}).get("exports") or {}
-    if not isinstance(published, dict) or not isinstance(declared, dict):
-        return []
-    endpoint = _http_url(published.get("endpoint"))
     connections = []
-    seen = set()
-    for entry in published.get("profiles") or []:
-        if not isinstance(entry, dict) or not isinstance(name := entry.get("name"), str) or name in seen:
+    for entry in export_inventory(_to_spec_dict(datalab) or {}, _datalab_status(datalab), workspace_name):
+        if entry.s3 is None:
             continue
-        seen.add(name)
-        role, scope = f"s3_{name}", f"{workspace_name}:s3_{name}"
-        ready = (
-            name in declared
-            and published.get("ready") is True
-            and entry.get("ready") is True
-            and endpoint is not None
-            and entry.get("role") == role
-            and entry.get("scope") == scope
-            and entry.get("accessKeyId") == f"{workspace_name}.s3.{name}"
-            and entry.get("bucket") == name
-        )
-        # The provider's S3 clients use us-east-1; status has no region field.
         connections.append(
             Connection(
-                name=name,
+                name=entry.name,
                 type="s3-export",
-                ready=ready,
-                endpoint=endpoint,
-                region="us-east-1",
-                role=role,
-                scope=scope,
-                bucket=name,
+                ready=entry.s3.ready,
+                endpoint=entry.s3.endpoint_url,
+                region=entry.s3.region,
+                role=None if entry.public else f"s3_{entry.name}",
+                scope=None if entry.public else f"{workspace_name}:s3_{entry.name}",
+                bucket=entry.s3.bucket,
+                public=entry.public,
+                signing_id=entry.s3.signing_id,
                 credentials=None,
                 expiration=None,
             )
@@ -869,11 +860,13 @@ def _connections_from_datalab(datalab: Any, workspace_name: str, *, request: Req
                 connection.resolution_error = "not_permitted"
         connections.append(connection)
     for connection in exports:
-        if not general_credentials and connection.role not in roles:
+        if not general_credentials and not connection.public and connection.role not in roles:
             continue
         if _matches_connection_selector(connection, resolve):
             if not connection.ready:
                 connection.resolution_error = "s3_proxy_unavailable"
+            elif connection.public:
+                pass
             elif connection.role not in roles:
                 connection.resolution_error = "s3_export_not_permitted"
             else:
@@ -1052,6 +1045,11 @@ def _combine_workspace(
         vclusters=_vclusters_from_datalab(datalab_cr, management=management),
         volumes=_volumes_from_datalab(datalab_cr, management=management) if UserPermission.VIEW_VOLUMES in workspace_perms else [],
         endpoints=[] if profile_only else _endpoints_from_datalab(datalab_cr),
+        data=None if profile_only else _data_browser(datalab_cr),
+        exports=export_inventory(datalab_spec, _datalab_status(datalab_cr), workspace_name, management=management)
+        if UserPermission.VIEW_EXPORTS in workspace_perms
+        else [],
+        resource_version=field(field(datalab_cr, "metadata"), "resourceVersion") if management else None,
         connections=connections,
         oauth2=oauth2,
     )
@@ -1873,6 +1871,91 @@ def _vclusters_from_datalab(datalab: Any, *, management: bool = False) -> list[V
         )
         for name, settings in sorted(instances.items())
     ]
+
+
+def _export_resource(workspace: str) -> tuple[Any, Any]:
+    api = _res_optional(API_DATALAB, KIND_DATALAB)
+    if api is None:
+        raise HTTPException(status_code=503, detail="Provider Datalab is not installed")
+    try:
+        resource = api.get(name=workspace, namespace=current_namespace())
+    except ApiException as error:
+        if error.status == 404:
+            raise HTTPException(status_code=404, detail="Workspace not found") from error
+        raise HTTPException(status_code=502, detail="Could not read workspace exports") from error
+    if field(field(resource, "metadata"), "deletionTimestamp"):
+        raise HTTPException(status_code=409, detail="Workspace is being deleted")
+    return api, resource
+
+
+def _patch_exports(api: Any, resource: Any, workspace: str, exports: dict[str, Any]) -> None:
+    version = field(field(resource, "metadata"), "resourceVersion")
+    if not isinstance(version, str) or not version:
+        raise HTTPException(status_code=503, detail="Datalab resource version is missing")
+    settings = dict((_to_spec_dict(resource) or {}).get("s3") or {})
+    settings["exports"] = exports
+    try:
+        api.patch(
+            name=workspace,
+            namespace=current_namespace(),
+            body=[
+                {"op": "test", "path": "/metadata/resourceVersion", "value": version},
+                {"op": "add", "path": "/spec/s3", "value": settings},
+            ],
+            content_type="application/json-patch+json",
+        )
+    except ApiException as error:
+        if error.status in (409, 422):
+            raise HTTPException(status_code=409, detail="Workspace changed; reload and try again") from error
+        raise HTTPException(status_code=502, detail="Could not update workspace exports") from error
+
+
+@app.post(
+    "/workspaces/{workspace_name}/exports",
+    status_code=201,
+    response_model=S3Export,
+    response_model_exclude_none=True,
+    tags=["Exports"],
+    summary="Add a read-only bucket or prefix export",
+)
+async def create_export(request: Request, data: ExportCreate, workspace_name: str = workspace_path_type) -> S3Export:
+    _require_workspace_permission(request, workspace_name, UserPermission.MANAGE_EXPORTS)
+    api, resource = _export_resource(workspace_name)
+    exports = dict(((_to_spec_dict(resource) or {}).get("s3") or {}).get("exports") or {})
+    published = _datalab_status(resource).get("exports") or []
+    if data.name in exports or any(isinstance(entry, dict) and entry.get("name") == data.name for entry in published):
+        raise HTTPException(status_code=409, detail="Export name already exists or is still being removed")
+    if len(exports) >= 20:
+        raise HTTPException(status_code=422, detail="A workspace permits at most 20 exports")
+    exports[data.name] = {**data.model_dump(exclude={"name", "catalog_name"}), "catalogName": data.catalog_name}
+    _patch_exports(api, resource, workspace_name, exports)
+    return S3Export(name=data.name, public=data.public, source=data.source, catalog_name=data.catalog_name)
+
+
+@app.delete(
+    "/workspaces/{workspace_name}/exports/{name}",
+    status_code=204,
+    tags=["Exports"],
+    summary="Remove an export after confirming its name and Datalab version; source data is retained",
+)
+async def remove_export(
+    request: Request,
+    data: ExportRemoval,
+    workspace_name: str = workspace_path_type,
+    name: str = Path(pattern=EXPORT_NAME_PATTERN, min_length=3, max_length=40),
+) -> Response:
+    _require_workspace_permission(request, workspace_name, UserPermission.MANAGE_EXPORTS)
+    if data.confirmation_name != name:
+        raise HTTPException(status_code=422, detail="Enter the exact export name to confirm removal")
+    api, resource = _export_resource(workspace_name)
+    if field(field(resource, "metadata"), "resourceVersion") != data.resource_version:
+        raise HTTPException(status_code=409, detail="Workspace changed; reload and try again")
+    exports = dict(((_to_spec_dict(resource) or {}).get("s3") or {}).get("exports") or {})
+    if name not in exports:
+        raise HTTPException(status_code=404, detail="Export not found")
+    del exports[name]
+    _patch_exports(api, resource, workspace_name, exports)
+    return Response(status_code=204)
 
 
 def _get_datalab_vclusters(workspace_name: str) -> tuple[Any, dict[str, Any]]:

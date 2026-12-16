@@ -5,11 +5,15 @@ import vm from 'node:vm'
 
 const shell = readFileSync(new URL('../../luigi-shell/ui.html', import.meta.url), 'utf8')
 
-async function openShell(permissions: string[], query = '', loadFails = false, overview?: object) {
-  const workspace = { name: 'ws-alice', user: { name: 'alice', permissions }, datalab: { connections: [], oauth2: [] } }
+interface BrowserData { enabled: boolean; ready: boolean; read_only?: boolean; url?: string }
+interface NavNode { label: string; externalLink?: { url: string }; onNodeActivation?: () => boolean }
+
+async function openShell(permissions: string[], query = '', loadFails = false, overview?: object, data?: BrowserData) {
+  const workspace = { name: 'ws-alice', user: { name: 'alice', permissions }, datalab: { connections: [], oauth2: [], data } }
   const resolved = {
     ...workspace,
     datalab: {
+      ...workspace.datalab,
       connections: [{ group: 'administrators', role: 'cluster-admin', credentials: { kubeconfig: 'test-config' } }],
       oauth2: [{ name: 'ws-alice', type: 'client', ready: true, issuer_url: 'https://iam.example.org' }],
     },
@@ -27,6 +31,7 @@ async function openShell(permissions: string[], query = '', loadFails = false, o
   let sandboxRules: string[] = []
   let overviewContext: unknown
   let viewUrl = ''
+  let children: NavNode[] = []
   await vm.runInNewContext(source, {
     URL,
     atob,
@@ -38,21 +43,51 @@ async function openShell(permissions: string[], query = '', loadFails = false, o
     },
     Luigi: {
       setConfig: (config: {
-        navigation: { nodes: () => { viewUrl: string; context: { workspace?: typeof workspace; workspaceOverview?: unknown } }[] }
+        navigation: { nodes: () => { viewUrl: string; children?: NavNode[]; context: { workspace?: typeof workspace; workspaceOverview?: unknown } }[] }
         settings: { customSandboxRules?: string[] }
       }) => {
         const node = config.navigation.nodes()[0]
         context = node?.context.workspace
         overviewContext = node?.context.workspaceOverview
         viewUrl = node?.viewUrl ?? ''
+        children = node?.children ?? []
         sandboxRules = config.settings.customSandboxRules ?? []
       },
     },
   })
-  return { requests, context, overviewContext, viewUrl, sandboxRules, message: body.textContent }
+  return { requests, context, overviewContext, viewUrl, sandboxRules, children, message: body.textContent }
 }
 
+test('data browsing opens only a ready, enabled, safe published address', async () => {
+  const ready = await openShell([], '', false, undefined, { enabled: true, ready: true, url: 'https://data.example.org/' })
+  assert.equal(ready.children.find(node => node.label === 'Data Browsing')?.externalLink?.url, 'https://data.example.org/')
+  for (const data of [
+    { enabled: true, ready: false, url: 'https://data.example.org/' },
+    { enabled: true, ready: true },
+    { enabled: true, ready: true, url: 'javascript:bad' },
+    { enabled: true, ready: true, url: 'https://user:password@data.example.org/' },
+  ]) {
+    const result = await openShell([], '', false, undefined, data)
+    const node = result.children.find(node => node.label === 'Data Browsing')
+    assert.ok(node)
+    assert.equal(node.externalLink, undefined)
+    assert.equal(node.onNodeActivation?.(), false)
+  }
+  const disabled = await openShell([], '', false, undefined, { enabled: false, ready: true, url: 'https://data.example.org/' })
+  assert.equal(disabled.children.some(node => node.label === 'Data Browsing'), false)
+})
+
 const humanPermissions = ['VIEW_CONNECTION_CREDENTIALS']
+
+test('export management navigation requires an administration permission', async () => {
+  for (const { permissions, visible } of [
+    { permissions: ['MANAGE_EXPORTS'], visible: true },
+    { permissions: ['VIEW_EXPORTS'], visible: false },
+  ]) {
+    const result = await openShell(permissions)
+    assert.equal(result.children.some(node => node.label === 'Management'), visible)
+  }
+})
 
 test('dashboard loads service credentials and public client metadata', async () => {
   const { requests, context } = await openShell(humanPermissions)

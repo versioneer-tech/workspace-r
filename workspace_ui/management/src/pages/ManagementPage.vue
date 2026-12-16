@@ -32,6 +32,7 @@
             <q-tab v-if="canSeeStores" name="stores" label="Stores"/>
             <q-tab v-if="canSeeVolumes" name="volumes" label="Volumes"/>
             <q-tab v-if="canSeeVClusters" name="vclusters" label="Vclusters"/>
+            <q-tab v-if="canSeeExports" name="exports" label="Exports"/>
           </q-tabs>
 
           <q-separator/>
@@ -73,6 +74,10 @@
             <q-tab-panel v-if="canSeeVolumes" name="volumes">
               <VolumesTab :workspace-name="form.name" :volumes="form.volumes" @refresh="refreshVolumeData" />
             </q-tab-panel>
+            <q-tab-panel v-if="canSeeExports" name="exports">
+              <ExportsTab :workspace-name="form.name" v-model:exports="form.exports"
+                :buckets="form.buckets.map(bucket => bucket.bucket)" :resource-version="form.datalab_version" @refresh="refreshExportData" />
+            </q-tab-panel>
 
 
 
@@ -95,6 +100,7 @@ import {useUserStore} from '@/stores/userStore'
 import StoresTab from '@/components/StoresTab.vue'
 import VClustersTab from '@/components/VClustersTab.vue'
 import VolumesTab from '@/components/VolumesTab.vue'
+import ExportsTab from '@/components/ExportsTab.vue'
 import { apiErrorMessage } from '@/services/apiErrors'
 import { getWorkspaceForManagement } from '@/services/api'
 import { availableManagementTabs, type ManagementTab } from '@/services/workspaceTabs'
@@ -113,6 +119,7 @@ const form = ref<WorkspaceEditUI>({
   stores: [],
   vclusters: [],
   volumes: [],
+  exports: [],
 })
 
 const visibleTabs = computed(() => availableManagementTabs(
@@ -127,6 +134,7 @@ const canSeeBuckets = computed(() => visibleTabs.value.includes('buckets'))
 const canSeeStores = computed(() => visibleTabs.value.includes('stores'))
 const canSeeVClusters = computed(() => visibleTabs.value.includes('vclusters'))
 const canSeeVolumes = computed(() => visibleTabs.value.includes('volumes'))
+const canSeeExports = computed(() => visibleTabs.value.includes('exports'))
 const activeTab = ref<ManagementTab | ''>('')
 
 const isError = computed(() => message.value.startsWith('Error:'))
@@ -162,6 +170,8 @@ const {loading: contextLoading} = useLuigiContext({
             stores: (ws.datalab?.stores ?? []).map(m => ({...m, id: crypto.randomUUID(), isNew: false})),
             vclusters: ws.datalab?.vclusters ?? [],
             volumes: ws.datalab?.volumes ?? [],
+            exports: ws.datalab?.exports ?? [],
+            datalab_version: ws.datalab?.resource_version,
           }
 
           if (!activeTab.value || !visibleTabs.value.includes(activeTab.value)) {
@@ -222,6 +232,28 @@ const volumePoll = setInterval(() => {
   }
 }, 4000)
 onUnmounted(() => clearInterval(volumePoll))
+
+let refreshingExports = false
+async function refreshExportData() {
+  if (!form.value.name || refreshingExports) return
+  refreshingExports = true
+  try {
+    const ws = await getWorkspaceForManagement(form.value.name)
+    form.value.exports = ws.datalab?.exports ?? []
+    form.value.datalab_version = ws.datalab?.resource_version
+    if (message.value.startsWith('Error: Could not refresh exports:')) message.value = ''
+  } catch (error) {
+    form.value.datalab_version = undefined
+    message.value = `Error: Could not refresh exports: ${apiErrorMessage(error)}`
+  } finally {
+    refreshingExports = false
+  }
+}
+
+const exportPoll = setInterval(() => {
+  if (activeTab.value === 'exports' && form.value.exports.some(entry => entry.state !== 'ready')) void refreshExportData()
+}, 4000)
+onUnmounted(() => clearInterval(exportPoll))
 
 </script>
 

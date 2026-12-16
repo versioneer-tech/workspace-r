@@ -10,11 +10,13 @@ If the workspace is missing, ask its admin to check membership.
 
 Expand a dashboard service, wait for **Ready**, then copy or download its
 connection details. Workspace members can copy the client secret under
-**OAuth2 → Credentials**.
+**OAuth2**, by expanding the row with the client name and issuer.
 
 For your own Kubernetes access, use [human login](workspace-tokens.md#human-login).
 To give an agent selected access, use [agent access](workspace-tokens.md#agent-access).
-Ready browser services appear under **Links** in the navigation.
+**Data Browsing** appears below **Management** when the provider enables it.
+Its status badge shows availability; open it when ready. Other ready browser
+services appear under **Links**.
 
 ### Connect a client
 
@@ -81,6 +83,26 @@ To grant, deny, or revoke a request for a bucket you own, open
 Open **Lifecycle rules** for the bucket. Choose a target, a `Notify` or
 `Delete` action, and a minimum age or fixed time. Select **Apply**, then
 **Save** to submit the bucket changes.
+
+## Exports
+
+Workspace administrators with `ws_admin` can create and remove public and
+private exports. Members with `ws_access` can view exports.
+
+1. Open **Management → Exports** and select **Add export**.
+2. Enter an export name, source bucket, and optional source prefix. The empty
+   prefix selects the whole bucket. Other prefixes must end with `/`.
+3. Optionally enter a **Catalog name**: the name or relative path of the STAC
+   GeoParquet file inside the export source, such as `catalog.parquet` or
+   `catalogs/imagery.parquet`. The default is empty, which disables the STAC
+   catalog endpoint.
+4. Keep the export private, or enable **Public** to permit anonymous reads.
+   Select **Add export** and wait for provider readiness.
+
+Each export is read-only and has a fixed source. The dashboard shows its
+visibility, readiness, browser and STAC links, and available S3 access.
+The provider permits up to 20 exports; see its
+[source and name rules](https://provider-datalab.versioneer.at/how-to-guides/s3-exports/#virtual-exports).
 
 ## Stores
 

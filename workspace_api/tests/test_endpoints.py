@@ -113,3 +113,19 @@ def test_invalid_endpoint_metadata_adds_no_links(client: TestClient, endpoint_wo
     assert all(endpoint["ready"] is False for endpoint in endpoints)
     assert response.json()["status"] == "ready"
     assert _sidebar_links(_workspace_response(client, html=True)) == []
+
+
+@pytest.mark.parametrize("enabled, ready", [(True, True), (True, False), (False, True)])
+def test_data_browser_uses_published_availability_without_secret_reads(client, endpoint_workspace, enabled, ready):
+    endpoint_workspace.datalab.spec["data"] = {"url": "https://spec-only.example.org/", "enabled": True}
+    endpoint_workspace.datalab.status["data"] = {"enabled": enabled, "ready": ready, "readOnly": True, "url": DATA_URL}
+    data = _workspace_response(client).json()["datalab"]["data"]
+    assert data == {"enabled": enabled, "ready": enabled and ready, "read_only": True, **({"url": DATA_URL} if enabled else {})}
+    endpoint_workspace.read_secret.assert_not_called()
+
+
+@pytest.mark.parametrize("url", ["javascript:bad", "https://user:password@example.org", "https://bad.example.org/\n"])
+def test_data_browser_rejects_unsafe_addresses(client, endpoint_workspace, url):
+    endpoint_workspace.datalab.status["data"] = {"enabled": True, "ready": True, "url": url}
+    data = _workspace_response(client).json()["datalab"]["data"]
+    assert "url" not in data

@@ -5,7 +5,7 @@
         <q-item-section>
           <div class="connection-title q-pa-sm">
             <span class="text-weight-medium">{{ connection.name }}</span>
-            <q-badge :color="connection.ready ? 'green-9' : 'grey-7'">{{ connection.ready ? 'Ready' : 'Preparing' }}</q-badge>
+            <q-badge :color="connection.ready ? 'green-9' : 'grey-7'">{{ connection.ready ? 'Ready' : 'Not ready yet' }}</q-badge>
           </div>
           <div v-if="connection.endpoint" class="connection-endpoint q-px-sm">{{ connection.endpoint }}</div>
           <div v-if="connection.region" class="text-caption q-px-sm">Region: {{ connection.region }}</div>
@@ -21,7 +21,7 @@
             <div class="connection-title">
               <span class="text-weight-medium">{{ connection.type === 'vcluster' ? connection.instance : connection.name }}</span>
               <q-badge v-if="connection.group" outline color="grey-8">{{ connection.group }}</q-badge>
-              <q-badge :color="connection.ready ? 'green-9' : 'grey-7'">{{ connection.ready ? 'Ready' : 'Preparing' }}</q-badge>
+              <q-badge :color="connection.ready ? 'green-9' : 'grey-7'">{{ connection.ready ? 'Ready' : 'Not ready yet' }}</q-badge>
             </div>
             <dl v-if="connection.target_namespace || connection.role" class="connection-details">
               <div v-if="connection.target_namespace">

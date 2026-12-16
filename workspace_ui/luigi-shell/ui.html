@@ -96,7 +96,26 @@
                   })
         }
 
-        endpoints.forEach(endpoint => {
+        const data = workspace.datalab?.data;
+        if (data?.enabled === true) {
+          let address;
+          try {
+            const url = new URL(data.url);
+            if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) address = url.href;
+          } catch { /* No published browser address. */ }
+          const ready = data.ready === true && !!address;
+          children.push({
+            pathSegment: 'data-browsing',
+            label: 'Data Browsing',
+            icon: 'folder-blank',
+            statusBadge: { label: ready ? (data.read_only ? 'Read-only' : 'Ready') : data.ready ? 'Unavailable' : 'Not ready yet', type: ready ? 'positive' : 'neutral' },
+            tooltipText: ready ? address : 'The data browser is not available yet.',
+            ...(ready ? { externalLink: { url: address } } : { onNodeActivation: () => false })
+          });
+        }
+
+        (Array.isArray(endpoints) ? endpoints : []).forEach(endpoint => {
+          if (data && ['Data', 'Data Browsing'].includes(endpoint?.id)) return;
           if (endpoint && typeof endpoint.id === 'string' && typeof endpoint.url === 'string') {
             children.push({
               category: { label: 'Links', icon: 'link' },

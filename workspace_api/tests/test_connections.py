@@ -133,20 +133,20 @@ def connection_workspace(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 def proxy_workspace(connection_workspace, token_signing_key, requests_mock):
     workspace = connection_workspace
     workspace.datalab.spec["s3"] = {"exports": {"project-a": {"source": {"bucket": "test-data", "prefix": "projects/a/"}}}}
-    workspace.datalab.status["s3"] = {
-        "endpoint": "https://proxy.example.org/s3",
-        "ready": True,
-        "profiles": [
-            {
-                "name": "project-a",
-                "role": "s3_project-a",
-                "scope": "ws-alice:s3_project-a",
-                "accessKeyId": "ws-alice.s3.project-a",
+    workspace.datalab.status["exports"] = [
+        {
+            "name": "project-a",
+            "public": False,
+            "ready": True,
+            "s3": {
+                "endpointUrl": "https://proxy.example.org/s3",
                 "bucket": "project-a",
                 "ready": True,
-            }
-        ],
-    }
+                "signingId": "ws-alice.s3.project-a",
+                "region": "test-region",
+            },
+        }
+    ]
     requests_mock.get(
         f"{ISSUER}/.well-known/openid-configuration",
         json={"issuer": ISSUER, "token_endpoint": f"{ISSUER}/token", "jwks_uri": f"{ISSUER}/certs"},
@@ -310,7 +310,7 @@ def test_proxy_credentials_use_actual_workspace_and_original_bearer(client, prox
     assert primary["type"] == "s3-export"
     assert primary["bucket"] == "project-a"
     assert primary["scope"] == "ws-alice:s3_project-a"
-    assert primary["region"] == "us-east-1"
+    assert primary["region"] == "test-region"
     assert primary["expiration"] == datetime.fromtimestamp(proxy_workspace.claims["exp"], UTC).isoformat().replace("+00:00", "Z")
     assert primary["credentials"]["AWS_ACCESS_KEY_ID"] == primary["credentials"]["AWS_SECRET_ACCESS_KEY"] == "ws-alice.s3.project-a"
     assert primary["credentials"]["AWS_SESSION_TOKEN"] == request_headers["Authorization"].removeprefix("Bearer ")
@@ -344,7 +344,7 @@ def test_s3_alias_cannot_expose_backend_credentials(client, proxy_workspace):
     ],
 )
 def test_unavailable_proxy_never_falls_back_to_backend(client, connection_workspace, proxy):
-    connection_workspace.datalab.status["s3"] = proxy
+    connection_workspace.datalab.status["exports"] = proxy
     response = client.get("/workspaces/ws-alice", headers=headers("ws_api"))
     assert response.status_code == 200
     assert "credentials" not in response.json()["storage"]
@@ -371,20 +371,23 @@ def test_s3_export_needs_selected_export_role(client, proxy_workspace, roles, gl
     proxy_workspace.mint.assert_not_called()
 
 
-@pytest.mark.parametrize("change", ["removed", "role", "scope", "accessKeyId", "bucket", "ready", "endpoint"])
+@pytest.mark.parametrize("change", ["removed", "visibility", "signingId", "bucket", "ready", "endpointUrl"])
 def test_s3_export_stale_or_invalid_status_does_not_return_credentials(client, proxy_workspace, change):
-    published = proxy_workspace.datalab.status["s3"]
+    published = proxy_workspace.datalab.status["exports"][0]
     if change == "removed":
         proxy_workspace.datalab.spec["s3"]["exports"].clear()
-    elif change == "endpoint":
-        published["endpoint"] = "javascript:bad"
+    elif change == "visibility":
+        proxy_workspace.datalab.spec["s3"]["exports"]["project-a"]["public"] = True
+    elif change == "endpointUrl":
+        published["s3"][change] = "javascript:bad"
     else:
-        published["profiles"][0][change] = False if change == "ready" else "other"
+        published["s3"][change] = False if change == "ready" else "other"
     response = client.get("/workspaces/ws-alice?resolve_connections=s3-export:project-a", headers=proxy_workspace.headers())
     assert response.status_code == 200
-    export = response.json()["datalab"]["connections"][-1]
-    assert export["resolution_error"] == "s3_proxy_unavailable"
-    assert "credentials" not in export
+    entries = [entry for entry in response.json()["datalab"]["connections"] if entry["type"] == "s3-export"]
+    assert all("credentials" not in entry for entry in entries)
+    if entries:
+        assert entries[-1]["resolution_error"] == "s3_proxy_unavailable"
     proxy_workspace.read_secret.assert_not_called()
 
 
