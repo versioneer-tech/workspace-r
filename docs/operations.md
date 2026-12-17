@@ -46,8 +46,10 @@ docker build --pull --build-arg VERSION=0.0.0+local -t workspace-r .
 | Provider Storage | `Storage`, `versioneer.at/v1` |
 | Provider Datalab | `Datalab`, `versioneer.at/v1` |
 
-Install each enabled provider's backing operators. Its CRD and Compositions
-must use the listed API version. Missing or disabled providers hide their features.
+Install the operators required by each enabled provider. The provider must
+serve the resource listed above. Use `apiextensions.crossplane.io/v1` for
+the Composition and set `spec.compositeTypeRef` to the listed kind and API
+version. The dashboard hides features for missing or disabled providers.
 
 ### Workspace environments
 
@@ -115,7 +117,9 @@ Set token and session limits in Keycloak. Keep **Allow exchange token expiration
 after subject token expiration** off and
 `allowRefreshTokenInStandardTokenExchange: NO`. Keep renewal credentials with
 the human or trusted issuer. Use online sessions to end renewal on logout.
-Offline grants can survive it; the provider device helper requests `offline_access`.
+Offline grants can survive logout. The vcluster helper requests `offline_access`
+by default. The [S3 helper](workspace-management.md#private-export-login) requests
+`openid` and the selected export scope.
 See [Keycloak offline access](https://www.keycloak.org/docs/latest/server_admin/index.html#_offline-access).
 
 Local JWT checks can accept issued tokens after logout, grant removal, or
@@ -126,8 +130,10 @@ rotation. See [token revocation](https://www.rfc-editor.org/rfc/rfc7009.html#sec
 Declare S3 exports in `spec.s3.exports` and configure S3 routing. Find the
 named export in `status.exports`. For S3 access, check `s3.ready`,
 `s3.endpointUrl`, and the virtual bucket name. Private exports also need
-`s3.signingId`. For browser and catalog links, check `http.ready` on the same
-entry. See [S3 export fields](permissions.md#s3-exports).
+`s3.signingId` and a ready OAuth2 client for the workspace. The AWS CLI
+download requires HTTPS for both the S3 endpoint and the private export's
+issuer. For browser and catalog links, check `http.ready` on the same entry.
+See [S3 export fields](permissions.md#s3-exports).
 
 Do not add anonymous login exceptions or log tokens or credential responses.
 Published kubeconfigs are returned unchanged. After provider or API changes,
@@ -152,10 +158,6 @@ with only one selected profile. Compare its audience and roles with the
 For virtual clusters, check both credential retrieval and a kubectl request.
 For stores or S3, make a client request from the user's network. Credential
 retrieval alone does not check routing, TLS, or service authorization.
-
-The [identity and proxy requirements](#identity-provider-and-proxy-dependencies)
-cover scope grants, token lifetimes, and revocation limits. Provider source
-configuration does not prove that the deployed gateway and Keycloak enforce it.
 
 ## Diagnose failures
 

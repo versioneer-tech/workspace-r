@@ -56,8 +56,12 @@ To serve built assets, run `workspace_ui/build_dist.sh` from the repository
 root. Start the backend with `UI_MODE=ui` and leave `FRONTEND_URL` unset.
 The backend then serves both the shell and UI. Rebuild after UI changes.
 
-To change the command users copy for private S3 exports, edit
-[`private_export.py`](workspace_ui/management/src/services/templates/private_export.py).
+For [AWS CLI downloads](docs/workspace-management.md#aws-cli-access),
+[`awsCli.ts`](workspace_ui/management/src/services/awsCli.ts) fills
+[`aws-config.ini`](workspace_ui/management/src/services/templates/aws-config.ini).
+For private exports it embeds
+[`private_export.py`](workspace_ui/management/src/services/templates/private_export.py)
+in the same file.
 
 ### Checks
 
@@ -87,6 +91,10 @@ Use these targets for focused feedback during development.
 | Backend and frontend tests in Docker, Python lint and types | `make check-runtime` |
 | Backend units with mocked Kubernetes | `uv run --locked pytest workspace_api/tests` |
 | Frontend units, lint, and production assets | `npm test`, `npm run lint`, and `npm run build` from `workspace_ui/management`. |
+
+Running `npm test` locally requires Bash and Python 3.10 or later. The AWS
+tests run the downloaded helper with synthetic credentials. They need no AWS
+CLI installation or live identity provider.
 
 Live provider checks need an isolated cluster, installed providers, and a
 separate choice of target and access.

@@ -104,7 +104,10 @@ stop and ask the platform operator to check Keycloak scope mappings.
 
 ## Use the agent token
 
-For service credentials, send it as a Bearer token to
+For a private S3 export, give the agent a token for that export only.
+Use the downloaded [AWS config in token mode](workspace-management.md#private-export-login).
+
+To retrieve credentials through the API, send the token as a Bearer token to
 `GET /workspaces/<workspace>?resolve_connections=<type>:<name>`.
 Use the connection's published `type` and `name`, for example
 `vcluster:vclusters.vc0.demo`, `s3-export:project-a`, or `postgres:pg0`.

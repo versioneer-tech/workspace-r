@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
@@ -21,9 +19,18 @@ const rawImports = registerHooks({
 const { awsCliCommand, awsConfigDownload, bucketCommandOptions } = await import('../src/services/awsCli.ts')
 rawImports.deregister()
 
-const options: S3CommandOptions = {
-  mode: 'private', endpoint: 'https://data.example.org', bucket: 'imagery', region: 'test-region',
+const endpoint = 'https://data.example.org'
+const publicExport: S3CommandOptions = { mode: 'public', endpoint, bucket: 'imagery' }
+const privateExport: S3CommandOptions = {
+  ...publicExport, mode: 'private', region: 'test-region',
   issuer: 'https://iam.example.org/realms/workspaces', clientId: 'ws-alice', exportName: 'imagery', signingId: 'ws-alice.s3.imagery',
+}
+const bucket: S3CommandOptions = {
+  mode: 'bucket', endpoint, bucket: 'test-bucket', accessKeyId: 'test-key', secretAccessKey: 'test-secret',
+}
+const connection: Connection = {
+  name: 'primary', type: 's3', ready: true, endpoint,
+  credentials: { AWS_ACCESS_KEY_ID: 'test-key', AWS_SECRET_ACCESS_KEY: 'test-secret' },
 }
 
 function runShellCommand(settings: S3CommandOptions) {
@@ -41,45 +48,41 @@ ${command}
   return result.stdout.split('\0').slice(0, -1)
 }
 
-test('public exports copy an unsigned one-line command without credentials or region input', () => {
+test('public exports use unsigned requests even when a region is published', () => {
   for (const region of ['test-region', undefined]) {
-    const settings: S3CommandOptions = { mode: 'public', endpoint: options.endpoint, bucket: options.bucket, region }
-    assert.deepEqual(runShellCommand(settings).slice(3), ['s3', 'ls', 's3://imagery/', '--endpoint-url', options.endpoint, '--no-sign-request'])
+    assert.deepEqual(runShellCommand({ ...publicExport, region }).slice(3), [
+      's3', 'ls', 's3://imagery/', '--endpoint-url', endpoint, '--no-sign-request',
+    ])
   }
 })
 
-test('bucket commands copy published credentials and replace an inherited session token', () => {
-  const credentials = { AWS_ACCESS_KEY_ID: 'test-key', AWS_SECRET_ACCESS_KEY: 'test-secret' }
-  for (const sessionToken of [undefined, 'test-session']) {
-    for (const region of [undefined, 'test-region']) {
-      const connection: Connection = {
-        name: 'primary', type: 's3', ready: true, endpoint: options.endpoint, ...(region ? { region } : {}),
-        credentials: { ...credentials, ...(sessionToken ? { AWS_SESSION_TOKEN: sessionToken } : {}) },
-      }
-      const settings = bucketCommandOptions('test-bucket', [connection])
-      assert.ok(settings)
-      assert.deepEqual(runShellCommand(settings), [
-        'test-key', 'test-secret', sessionToken ?? '', 's3', 'ls', 's3://test-bucket/', '--endpoint-url', options.endpoint,
-        ...(region ? ['--region', region] : []),
+test('bucket commands replace inherited credentials and use the published region', () => {
+  const session = { credentials: { ...connection.credentials, AWS_SESSION_TOKEN: 'test-session' } }
+  for (const settings of [connection, { ...connection, ...session }]) {
+    for (const source of [settings, { ...settings, region: 'test-region' }]) {
+      const options = bucketCommandOptions('test-bucket', [source])
+      assert.ok(options)
+      assert.deepEqual(runShellCommand(options), [
+        'test-key', 'test-secret', source.credentials?.AWS_SESSION_TOKEN ?? '',
+        's3', 'ls', 's3://test-bucket/', '--endpoint-url', endpoint,
+        ...(source.region ? ['--region', source.region] : []),
       ])
     }
   }
 })
 
-test('bucket copying waits for ready connections with complete credentials', () => {
-  const connection: Connection = {
-    name: 'primary', type: 's3', ready: true, endpoint: options.endpoint,
-    credentials: { AWS_ACCESS_KEY_ID: 'test-key', AWS_SECRET_ACCESS_KEY: 'test-secret' },
-  }
+test('bucket actions require a ready connection with both keys', () => {
   for (const unavailable of [
     { ...connection, ready: false }, { ...connection, resolution_error: 'Unavailable' }, { ...connection, endpoint: '' },
-    { name: 'primary', type: 's3', ready: true, endpoint: options.endpoint },
+    { name: 'primary', type: 's3', ready: true, endpoint },
     { ...connection, credentials: { AWS_ACCESS_KEY_ID: 'test-key' } },
     { ...connection, credentials: { AWS_SECRET_ACCESS_KEY: 'test-secret' } },
   ]) {
     assert.equal(bucketCommandOptions('test-bucket', [unavailable]), undefined)
   }
-  assert.throws(() => awsCliCommand({ ...options, mode: 'bucket', accessKeyId: 'test-key' }))
+  const incomplete = { ...bucket, secretAccessKey: undefined }
+  assert.throws(() => awsCliCommand(incomplete))
+  assert.throws(() => awsConfigDownload(incomplete))
 })
 
 test('one-line commands preserve shell metacharacters as literal argument and credential values', () => {
@@ -96,46 +99,38 @@ test('one-line commands preserve shell metacharacters as literal argument and cr
   ])
 })
 
-test('public and static configurations use the published endpoint and keep credentials scoped to the file', () => {
-  const publicFile = awsConfigDownload({ ...options, mode: 'public' })
-  assert.equal(publicFile.filename, 'imagery-aws.config')
-  assert.equal(typeof publicFile.data, 'string')
-  assert.match(String(publicFile.data), /endpoint_url = https:\/\/data\.example\.org/)
-  assert.match(String(publicFile.data), /addressing_style = path/)
-  assert.match(String(publicFile.data), /--no-sign-request/)
-  assert.doesNotMatch(String(publicFile.data), /aws_(access_key_id|secret_access_key|session_token)|credential_process/)
-
-  const keys: S3CommandOptions = { ...options, mode: 'bucket', accessKeyId: 'test-key', secretAccessKey: 'test-secret' }
-  assert.doesNotMatch(String(awsConfigDownload(keys).data), /aws_session_token/)
-  assert.match(String(awsConfigDownload({ ...keys, sessionToken: 'test-session' }).data),
-    /aws_access_key_id = test-key\naws_secret_access_key = test-secret\naws_session_token = test-session/)
-  assert.throws(() => awsConfigDownload({ ...keys, secretAccessKey: 'value\n[profile injected]' }))
-})
-
-test('one private AWS config embeds the helper for all login modes', () => {
-  const result = awsConfigDownload({ ...options, secretAccessKey: 'test-excluded-secret' })
-  assert.equal(result.filename, 'imagery-aws.config')
-  assert.match(result.data, /^credential_process = python3 -I -c .+$/m)
-  const directory = mkdtempSync(join(tmpdir(), 's3 test '))
-  try {
-    writeFileSync(join(directory, result.filename), result.data)
-    const testFile = fileURLToPath(new URL('./s3_credentials.py', import.meta.url))
-    const checks = spawnSync('python3', ['-B', testFile, join(directory, result.filename)], {
-      encoding: 'utf8',
-      env: { PATH: '/usr/local/bin:/usr/bin:/bin' },
-    })
-    assert.equal(checks.status, 0, checks.stdout + checks.stderr)
-  } finally {
-    rmSync(directory, { recursive: true, force: true })
+test('downloaded AWS profiles use the published S3 service and the selected credentials', () => {
+  const files = {
+    public: awsConfigDownload(publicExport),
+    bucket: awsConfigDownload(bucket),
+    session: awsConfigDownload({ ...bucket, sessionToken: 'test-session' }),
+    private: awsConfigDownload({ ...privateExport, secretAccessKey: 'test-excluded-secret' }),
   }
+  assert.equal(files.private.filename, 'imagery-aws.config')
+  assert.equal(files.public.filename, 'imagery-aws.config')
+  assert.equal(files.bucket.filename, 'test-bucket-aws.config')
+  const testFile = fileURLToPath(new URL('./s3_credentials.py', import.meta.url))
+  const checks = spawnSync('python3', ['-I', testFile], {
+    input: JSON.stringify(files), encoding: 'utf8', env: { PATH: '/usr/local/bin:/usr/bin:/bin' },
+  })
+  assert.equal(checks.status, 0, checks.stdout + checks.stderr)
 })
 
-test('AWS actions reject missing metadata and invalid endpoints', () => {
-  assert.throws(() => awsCliCommand(options))
-  assert.throws(() => awsConfigDownload({ ...options, signingId: undefined }))
-  for (const mode of ['public', 'bucket', 'private'] as const) {
-    for (const endpoint of ['http://data.example.org', 'https://user:secret@data.example.org', 'https://data.example.org/"\nvalue']) {
-      assert.throws(() => awsConfigDownload({ ...options, mode, endpoint }))
+test('private exports require login metadata and cannot be copied as shell commands', () => {
+  assert.throws(() => awsCliCommand(privateExport))
+  for (const key of ['signingId', 'issuer', 'clientId', 'exportName']) {
+    assert.throws(() => awsConfigDownload({ ...privateExport, [key]: undefined }), key)
+  }
+  assert.throws(() => awsConfigDownload({ ...privateExport, issuer: 'http://iam.example.org' }))
+})
+
+test('AWS actions reject unsafe endpoints and multiline config values', () => {
+  for (const endpoint of ['http://data.example.org', 'https://user:secret@data.example.org', 'https://data.example.org/\nvalue']) {
+    for (const settings of [publicExport, bucket, privateExport]) {
+      assert.throws(() => awsConfigDownload({ ...settings, endpoint }))
     }
+    assert.throws(() => awsCliCommand({ ...bucket, endpoint }))
   }
+  assert.throws(() => awsConfigDownload({ ...bucket, secretAccessKey: 'value\n[profile injected]' }))
+  assert.throws(() => awsConfigDownload({ ...privateExport, region: 'us-east-1\n[profile injected]' }))
 })

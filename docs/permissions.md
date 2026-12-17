@@ -28,7 +28,7 @@ scopes. Available scopes depend on provider role grants and configuration.
 | PostgreSQL, Valkey, registry, or custom connection | `ws_api`, `ws_access`, `ws_admin`, or global administration. |
 | Vcluster namespace profile | `vclusters_<instance>_<profile>`. |
 | Vcluster cluster-admin | `vclusters_<instance>_cluster-admin`; no workspace admin role is needed. |
-| Private S3 export | `s3_<export>` alone. |
+| Private S3 export | `s3_<export>`. The [AWS CLI helper](workspace-management.md#private-export-login) requires it to be the only role for this workspace. |
 | OAuth2 client secret | The target workspace's `ws_access` or `ws_admin`. Global administration alone is insufficient. |
 
 Profile-only tokens return their selected connections without general
@@ -50,9 +50,10 @@ Use `GET /workspaces/<workspace>` with these query parameters:
 | `resolve_connections` | `none` | Metadata only. |
 | `resolve_oauth2` | `client:<workspace>` or `*` | OAuth2 secrets, with a human workspace role. |
 
-Copy `type` and `name` from the published connection; a connection name can
-differ from the instance name. Repeat a parameter to select several connections. Unknown selectors return no
-credentials. The default is `s3:primary`, plus S3 exports for API-only callers.
+Copy `type` and `name` from the published connection. A connection name can
+differ from the instance name. Repeat a parameter to select several connections.
+Unknown selectors return no credentials. The default is `s3:primary`, plus S3
+exports for API-only callers.
 Profile-only tokens select their granted profiles instead. OAuth2 secrets need
 an explicit `resolve_oauth2` selector; service aliases cannot select them.
 
@@ -75,11 +76,12 @@ If an authorized request for credentials returns none, check the connection's
 ## S3 exports
 
 An export gives read access to a bucket or prefix through a virtual bucket.
-For a ready public export, use the endpoint and virtual bucket with unsigned
-S3 requests. The S3 endpoint accepts anonymous reads.
+For public exports, send unsigned requests to the published S3 endpoint.
+For the [AWS CLI](workspace-management.md#aws-cli-access), download the config
+from the dashboard.
 
-For private exports, request the connection from the API with the matching export
-role. For workspace `ws-alice` and export `project-a`, use
+To get private export credentials through the API, use a token with both the
+workspace and API audiences. For workspace `ws-alice` and export `project-a`, use
 `resolve_connections=s3-export:project-a` and role `s3_project-a`.
 
 | Field | Value for workspace `ws-alice`, export `project-a` |
@@ -91,6 +93,5 @@ role. For workspace `ws-alice` and export `project-a`, use
 | `endpoint`, `region` | Published S3 endpoint and optional storage region; also returned as `AWS_ENDPOINT_URL` and `AWS_REGION`. |
 | `expiration` | Token expiry as a UTC timestamp. |
 
-The token needs both workspace and API audiences. Exports have no Secret reference
-or fallback to backend keys. At expiry, get a new token and read the connection
-again; connection reads do not renew tokens.
+Exports have no Secret reference or fallback to backend keys. At expiry, get a
+new token and read the connection again. The API cannot renew the token.

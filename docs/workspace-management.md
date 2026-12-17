@@ -8,28 +8,23 @@ on your [permissions](permissions.md) and the installed providers.
 ## Get connection details
 
 Expand a dashboard service, wait for **Ready**, then copy or download its
-connection details. Workspace members can copy the client secret under
-**OAuth2**, by expanding the row with the client name and issuer.
+connection details. To copy the workspace client secret, expand the row with
+the client name and issuer under **OAuth2**. For an agent,
+[issue a token for its task](workspace-tokens.md#agent-access).
 
-For your own Kubernetes access, use [human login](workspace-tokens.md#human-login).
-To give an agent selected access, use [agent access](workspace-tokens.md#agent-access).
-**Data Browsing** appears below **Management** when the provider enables it.
-Its status badge shows availability; open it when ready. Other ready browser
-services appear under **Links**.
+If the provider enables **Data Browsing**, open it below **Management** when
+its badge shows **Ready** or **Read-only**. Other browser services appear
+under **Links**.
 
 ### Connect a client
-
-Use the endpoint and credentials from the selected ready connection:
 
 | Service | Client setup |
 | --- | --- |
 | Virtual Kubernetes | Download the kubeconfig, then follow [human login](workspace-tokens.md#human-login) or [headless kubectl](workspace-tokens.md#headless-kubectl). |
 | PostgreSQL | Set the host, port, user, password, and database in a PostgreSQL client. Use `host_external` when supplied for access outside the cluster. |
 | Valkey | Use a Redis-compatible client with the supplied host, port, user, password, and database. Add the configured prefix to keys. |
-| S3 bucket | Set the endpoint, region, access key, and secret key in your client. |
-| S3 export | Use the published endpoint and virtual bucket. For a private export, use the keys and session token. For a public export, use unsigned requests. See [S3 exports](permissions.md#s3-exports). |
-
-See [AWS CLI access](#aws-cli-access) for S3 commands and downloads.
+| S3 bucket | Use the [AWS CLI](#aws-cli-access) or set the endpoint, region, keys, and any session token in your client. |
+| S3 export | Use the [AWS CLI](#aws-cli-access) with the virtual bucket. For other clients, see [S3 export fields](permissions.md#s3-exports). |
 
 Cluster-local `.svc` hosts need access from the service network. If no external
 endpoint is published, ask the platform operator for the supported network
@@ -115,55 +110,62 @@ reusing the name while old tokens or cached views can remain valid.
 
 ### AWS CLI access
 
-For a public export or a bucket with AWS keys, select **Copy AWS CLI command**
-or **Download AWS config**. To use the config on Linux or macOS, point the AWS
-CLI at the downloaded file. Replace the filename and bucket with yours:
+Select **Download AWS config** on the dashboard. For a public export or a
+bucket with AWS keys, you can also select **Copy AWS CLI command**. The bucket
+command and config both contain the keys. Keep them out of shared clipboards,
+shell history, and logs.
+
+On Linux or macOS, run the AWS CLI from the download directory. Private
+exports also need Python 3.10 or later as `python3`. Replace `imagery` with
+the bucket or export name. For a **public export**, add `--no-sign-request`
+before `s3`.
 
 ```bash
-AWS_CONFIG_FILE=./imagery-aws.config AWS_SHARED_CREDENTIALS_FILE=/dev/null \
-  aws --profile default --no-sign-request s3 ls s3://imagery/
-```
-
-Use `--no-sign-request` for public exports. Omit it for a bucket with AWS keys.
-The bucket config contains credentials. Set its permissions to `0600` and
-keep copied credentials out of shared clipboards, shell history, and logs.
-
-For a private export, install the AWS CLI and Python 3.10 or later on Linux or
-macOS. Select **Download AWS config** and run the AWS CLI with that file:
-
-```bash
+chmod 600 imagery-aws.config
 AWS_CONFIG_FILE=./imagery-aws.config AWS_SHARED_CREDENTIALS_FILE=/dev/null \
   aws --profile default s3 ls s3://imagery/
 ```
 
-The config contains the Python `credential_process` helper. For device login,
-run the AWS command in a terminal to enter the workspace client secret and
-get a browser approval code. You can set `DATALAB_CLIENT_SECRET_FILE` to a
-private file containing only the client secret. To save a prompted secret, set
-`DATALAB_S3_STORE_CLIENT_SECRET=1` when you sign in.
+This lists objects without reading your usual AWS credentials file. Use this
+profile only for `s3` and `s3api`. The `--endpoint-url` option and
+[AWS environment variables](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-endpoints.html)
+can override the destination. If the service requires a region and the
+config omits it, add `--region <region>`.
 
-Select another login mode by setting `DATALAB_S3_AUTH_MODE` before running
-the same AWS command:
+#### Private export login
 
-| Mode | Credential source |
+The AWS CLI runs the embedded Python helper through
+[`credential_process`](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sourcing-external.html).
+The download contains no client secret or token. Use the same config for
+all three modes. If you supply a file, keep it private and put only the
+secret or token in it.
+
+| `DATALAB_S3_AUTH_MODE` | What to supply |
 | --- | --- |
-| `device` (default) | Approve the login in your browser. |
-| `client-credentials` | Set `DATALAB_CLIENT_SECRET_FILE` for the workspace service account. |
-| `token` | Set `DATALAB_ACCESS_TOKEN_FILE` to a file containing only the [selected token](workspace-tokens.md#agent-access). Replace the token when it expires. |
+| `device` (default) | Enter the client secret from **OAuth2** in the terminal or set `DATALAB_CLIENT_SECRET_FILE`. Open the displayed URL and enter the code. |
+| `client-credentials` | For the workspace service account, set `DATALAB_CLIENT_SECRET_FILE` to the secret file's path. |
+| `token` | Set `DATALAB_ACCESS_TOKEN_FILE` to a [token file for this export](workspace-tokens.md#agent-access). Replace it at expiry. The helper skips login and caching. |
 
-Use the profile for `s3` and `s3api` requests to the export endpoint. AWS CLI
-endpoint flags and environment variables can override the address in the
-config. Supply `--region <region>` if the export needs a region and does not
-publish one.
+For example, request scope `ws-alice:s3_imagery` for the `imagery` export.
+The token must include audience `ws-alice` and only the `s3_imagery` role
+for that workspace.
 
-The helper caches device and service-account tokens under `~/.cache/datalab/s3/`
-or `$XDG_CACHE_HOME/datalab/s3/`. Each entry is keyed by issuer, workspace client,
-export scope, and login mode. Set `DATALAB_S3_CACHE_DIR` to use another directory.
-If only `DATALAB_TOKEN_CACHE_DIR` is set, the helper uses its `s3/` subdirectory.
-Cache directories use mode `0700` and files use `0600`. Device renewal uses a
-refresh token if Keycloak issued one, and needs the client secret. When the
-session expires, run the AWS command in a terminal to sign in again. Supplied
-access tokens stay in the file you manage.
+#### Login cache
+
+The default is `~/.cache/datalab/s3/` or `$XDG_CACHE_HOME/datalab/s3/`.
+Set `DATALAB_S3_CACHE_DIR` to choose another directory. If you set only
+`DATALAB_TOKEN_CACHE_DIR`, the helper uses its `s3/` subdirectory.
+You must own the cache directory (mode `0700`) and its files (`0600`).
+
+- `<hash>.json` holds tokens for one issuer, workspace client, export scope,
+  and login mode. The device code stays in memory.
+- `client-<hash>.json` holds a prompted secret only if you set
+  `DATALAB_S3_STORE_CLIENT_SECRET=1` at login. All exports for the same issuer
+  and workspace client share it. The helper never copies a secret from a file.
+
+Device login uses the client secret and a refresh token to renew access.
+If Keycloak omits the refresh token or the session expires, sign in again
+from a terminal. The service account uses its secret file to get a new token.
 
 ## Stores
 
