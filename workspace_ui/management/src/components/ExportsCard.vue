@@ -19,7 +19,7 @@
               :href="entry.http.share_url" target="_blank" rel="noopener noreferrer" :disable="!entry.http.ready" />
             <q-btn v-if="entry.http?.catalog_url" class="s3-action" outline no-caps icon="link" label="STAC catalog"
               :href="entry.http.catalog_url" target="_blank" rel="noopener noreferrer" :disable="!entry.http.ready" />
-            <S3CommandButton v-if="entry.s3" :options="commandOptions(entry)" :disabled="!entry.s3.ready" />
+            <S3CommandButton v-if="entry.s3" :options="commandOptions(entry)" :disabled="!entry.s3.ready" :private-export="!entry.public" />
           </div>
           <div v-if="entry.s3?.endpoint_url" class="text-caption q-mt-sm">{{ entry.s3.endpoint_url }} · s3://{{ entry.s3.bucket }}/</div>
           <div v-else-if="entry.state !== 'removing'" class="text-caption q-mt-sm">S3 access is not available.</div>
@@ -41,7 +41,7 @@ function commandOptions(entry: S3Export): S3CommandOptions | undefined {
   const client = props.oauth2.find(client => client.name === props.workspaceName && client.ready)
   if (!entry.public && (!client || !entry.s3.signing_id)) return undefined
   return {
-    mode: entry.public ? 'public' : 'device',
+    mode: entry.public ? 'public' : 'private',
     endpoint: entry.s3.endpoint_url,
     bucket: entry.s3.bucket,
     region: entry.s3.region,

@@ -3,26 +3,28 @@
 
 # ruff: noqa: INP001, T201
 
-"""Private export command template. The UI fills settings when copying."""
+"""Supply AWS CLI credentials for a private Datalab export."""
 
 import base64
+import fcntl
 import getpass
+import hashlib
 import json
 import math
 import os
-import pathlib
-import shutil
-import subprocess
+import stat
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import warnings
-from typing import Any
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager, suppress
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, TextIO
 
-# Filled by the UI before copying. Keep credentials out of this template.
 settings: dict[str, Any] = {}
 warnings.simplefilter("error", getpass.GetPassWarning)
 
@@ -31,12 +33,10 @@ class CommandError(Exception):
     pass
 
 
-def secret(prompt: str) -> str:
-    value = getpass.getpass(prompt)
-    if not value:
-        msg = "A credential value is required."
-        raise CommandError(msg)
-    return value
+class OAuthError(CommandError):
+    def __init__(self, code: str) -> None:
+        super().__init__("The identity provider rejected the request. Check the client, export scope, and login.")
+        self.code = code
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -51,6 +51,7 @@ def request_json(url: str, form: dict[str, str] | None = None) -> dict[str, Any]
     target = urllib.parse.urlsplit(url)
     if (
         target.scheme != "https"
+        or not target.netloc
         or target.netloc != urllib.parse.urlsplit(settings["issuer"]).netloc
         or target.username
         or target.password
@@ -59,132 +60,296 @@ def request_json(url: str, form: dict[str, str] | None = None) -> dict[str, Any]
         msg = "The identity endpoint must use HTTPS on the issuer's host."
         raise CommandError(msg)
     data = urllib.parse.urlencode(form).encode() if form is not None else None
-    # HTTPS and issuer host are checked above; the opener rejects redirects.
+    # The issuer host is checked above and the opener rejects redirects.
     request = urllib.request.Request(url, data=data, headers={"Accept": "application/json"})  # noqa: S310
-    with opener.open(request, timeout=20) as response:
-        return json.load(response)
+    try:
+        with opener.open(request, timeout=20) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        try:
+            code = json.load(error).get("error", "")
+        except (ValueError, AttributeError):
+            code = ""
+        raise OAuthError(code) from None
 
 
-def login() -> dict[str, Any]:
+def discover() -> dict[str, Any]:
     issuer = settings["issuer"].rstrip("/")
     discovery = request_json(issuer + "/.well-known/openid-configuration")
     if discovery.get("issuer", "").rstrip("/") != issuer:
         msg = "Identity discovery returned a different issuer."
         raise CommandError(msg)
-    credentials = {"client_id": settings["clientId"], "client_secret": secret("Workspace client secret: ")}
-    scope = "openid " + settings["clientId"] + ":s3_" + settings["exportName"]
-    if settings["mode"] == "service":
-        return request_json(discovery["token_endpoint"], {**credentials, "grant_type": "client_credentials", "scope": scope})
-    device = request_json(discovery["device_authorization_endpoint"], {**credentials, "scope": scope})
-    print("Open " + device["verification_uri"] + " and enter code " + device["user_code"], file=sys.stderr)
+    return discovery
+
+
+@contextmanager
+def login_terminal() -> Iterator[TextIO]:
+    # AWS captures the credential process output, so interaction uses its terminal directly.
+    with ExitStack() as stack:
+        try:
+            terminal = stack.enter_context(open("/dev/tty", "w", encoding="utf-8"))
+        except OSError:
+            msg = "Device login needs a terminal. Run AWS CLI interactively or select client-credentials or token mode."
+            raise CommandError(msg) from None
+        yield terminal
+
+
+def device_login(discovery: dict[str, Any], client: dict[str, str], scope: str, terminal: TextIO) -> dict[str, Any]:
+    device = request_json(discovery["device_authorization_endpoint"], {**client, "scope": scope})
     lifetime = float(device["expires_in"])
     interval = float(device.get("interval", 5))
     if not math.isfinite(lifetime) or lifetime <= 0 or not math.isfinite(interval) or interval < 0:
         msg = "Invalid device login timing."
         raise CommandError(msg)
+    print("Open " + device["verification_uri"] + " and enter code " + device["user_code"], file=terminal, flush=True)
     deadline = time.monotonic() + min(lifetime, 900)
     interval = max(1, interval)
-    while time.monotonic() < deadline:
-        time.sleep(min(interval, max(0, deadline - time.monotonic())))
-        if time.monotonic() >= deadline:
-            break
+    while time.monotonic() + interval < deadline:
+        time.sleep(interval)
         try:
             return request_json(
                 discovery["token_endpoint"],
-                {**credentials, "grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": device["device_code"]},
+                {**client, "grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": device["device_code"]},
             )
-        except urllib.error.HTTPError as error:
-            result = json.load(error).get("error")
-            if result == "slow_down":
+        except OAuthError as error:
+            if error.code == "slow_down":
                 interval += 5
-            elif result != "authorization_pending":
+            elif error.code != "authorization_pending":
                 msg = "Browser login was denied or expired."
                 raise CommandError(msg) from None
-    msg = "Browser login timed out. Run the command again."
+    msg = "Browser login timed out. Run the AWS command again."
     raise CommandError(msg)
 
 
-def check_token(token: str) -> str:
-    # The HTTPS token response is trusted here; the S3 service verifies the JWT signature.
+def token_expiry(token: str) -> float:
+    # The S3 service verifies the JWT signature. These checks control local use.
     part = token.split(".")[1]
     claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
-    expected_role = "s3_" + settings["exportName"]
-    roles = claims.get("resource_access", {}).get(settings["clientId"], {}).get("roles", [])
+    workspace = settings["clientId"]
+    roles = claims.get("resource_access", {}).get(workspace, {}).get("roles", [])
     audiences = claims.get("aud", [])
     audiences = [audiences] if isinstance(audiences, str) else audiences
     expires = float(claims["exp"])
     if (
-        set(roles) != {expected_role}
-        or settings["clientId"] not in audiences
+        set(roles) != {"s3_" + settings["exportName"]}
+        or workspace not in audiences
         or claims.get("iss", "").rstrip("/") != settings["issuer"].rstrip("/")
         or not math.isfinite(expires)
         or expires <= time.time()
     ):
         msg = "The token is expired or does not contain only the selected workspace export role."
         raise CommandError(msg)
-    return token
+    return expires
 
 
-def main() -> int:
+def cache_path() -> Path:
+    if override := os.environ.get("DATALAB_S3_CACHE_DIR"):
+        return Path(override).expanduser()
+    if parent := os.environ.get("DATALAB_TOKEN_CACHE_DIR"):
+        return Path(parent).expanduser() / "s3"
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "datalab" / "s3"
+
+
+@contextmanager
+def cache_directory(path: Path) -> Iterator[int]:
+    # Open each component without following symlinks, including after a rename.
+    path = path.absolute()
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(path.anchor, flags)
+    try:
+        for part in path.parts[1:]:
+            with suppress(FileExistsError):
+                os.mkdir(part, 0o700, dir_fd=directory)
+            child = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        info = os.fstat(directory)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            msg = "The S3 cache directory must be owned by the current user with mode 0700."
+            raise CommandError(msg)
+        yield directory
+    finally:
+        os.close(directory)
+
+
+def cache_file(directory: int, name: str, flags: int) -> int:
+    descriptor = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1:
+        os.close(descriptor)
+        msg = "S3 cache files must be private regular files owned by the current user."
+        raise CommandError(msg)
+    return descriptor
+
+
+@contextmanager
+def cache_lock(directory: int, name: str) -> Iterator[None]:
+    with os.fdopen(cache_file(directory, name + ".lock", os.O_RDWR | os.O_CREAT), "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def read_cache(directory: int, name: str) -> dict[str, Any]:
+    try:
+        with os.fdopen(cache_file(directory, name, os.O_RDONLY)) as source:
+            value = json.load(source)
+    except (FileNotFoundError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def save_cache(directory: int, name: str, value: dict[str, Any]) -> None:
+    temporary = "." + os.urandom(16).hex()
+    try:
+        with os.fdopen(cache_file(directory, temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "w") as output:
+            json.dump(value, output)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=directory)
+
+
+def cache_name(*parts: str) -> str:
+    key = [settings["issuer"].rstrip("/"), settings["clientId"], *parts]
+    return hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".json"
+
+
+def client_secret(directory: int, *, use_saved: bool) -> str | None:
+    if filename := os.environ.get("DATALAB_CLIENT_SECRET_FILE"):
+        value = Path(filename).expanduser().read_text().strip()
+        if not value:
+            msg = "The client-secret file is empty."
+            raise CommandError(msg)
+        return value
+    if use_saved:
+        saved = read_cache(directory, "client-" + cache_name()).get("client_secret")
+        if isinstance(saved, str) and saved:
+            return saved
+    return None
+
+
+def store_token(
+    directory: int, name: str, response: dict[str, Any], *, refresh_token: str | None = None, allow_refresh: bool = False
+) -> tuple[str, float]:
+    token = response["access_token"]
+    lifetime = float(response["expires_in"])
+    if not math.isfinite(lifetime) or lifetime <= 0:
+        msg = "The identity provider returned an expired token."
+        raise CommandError(msg)
+    expiry = min(token_expiry(token), time.time() + lifetime)
+    cached = {"access_token": token, "expires_at": expiry}
+    if allow_refresh:
+        cached["refresh_token"] = response.get("refresh_token") or refresh_token
+    save_cache(directory, name, cached)
+    return token, expiry
+
+
+def valid_cached_token(cached: dict[str, Any]) -> tuple[str, float] | None:
+    try:
+        token = cached["access_token"]
+        expiry = min(token_expiry(token), float(cached["expires_at"]))
+        if expiry > time.time() + 30:
+            return token, expiry
+    except (CommandError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return None
+    return None
+
+
+def service_token(directory: int, name: str, scope: str) -> tuple[str, float]:
+    secret = client_secret(directory, use_saved=False)
+    if secret is None:
+        msg = "Set DATALAB_CLIENT_SECRET_FILE to use client-credentials mode."
+        raise CommandError(msg)
+    response = request_json(
+        discover()["token_endpoint"],
+        {"client_id": settings["clientId"], "client_secret": secret, "grant_type": "client_credentials", "scope": scope},
+    )
+    return store_token(directory, name, response)
+
+
+def device_token(directory: int, name: str, scope: str, refresh_token: str | None) -> tuple[str, float]:
+    with ExitStack() as stack:
+        terminal = None
+        secret = client_secret(directory, use_saved=True)
+        prompted = secret is None
+        if secret is None:
+            terminal = stack.enter_context(login_terminal())
+            secret = getpass.getpass("Workspace client secret: ", stream=terminal)
+            if not secret:
+                msg = "A workspace client secret is required."
+                raise CommandError(msg)
+        client = {"client_id": settings["clientId"], "client_secret": secret}
+        discovery = discover()
+        response = None
+        if refresh_token:
+            try:
+                form = {**client, "grant_type": "refresh_token", "refresh_token": refresh_token}
+                response = request_json(discovery["token_endpoint"], form)
+            except OAuthError as error:
+                if error.code != "invalid_grant":
+                    raise
+                refresh_token = None
+        if response is None:
+            if terminal is None:
+                terminal = stack.enter_context(login_terminal())
+            response = device_login(discovery, client, scope, terminal)
+        result = store_token(directory, name, response, refresh_token=refresh_token, allow_refresh=True)
+        if prompted and os.environ.get("DATALAB_S3_STORE_CLIENT_SECRET") == "1":
+            save_cache(directory, "client-" + cache_name(), {"client_secret": secret})
+        return result
+
+
+def get_token(mode: str) -> tuple[str, float]:
+    if mode == "token":
+        filename = os.environ.get("DATALAB_ACCESS_TOKEN_FILE")
+        if not filename:
+            msg = "Set DATALAB_ACCESS_TOKEN_FILE to a file containing the export token."
+            raise CommandError(msg)
+        token = Path(filename).expanduser().read_text().strip()
+        return token, token_expiry(token)
+    scope = "openid " + settings["clientId"] + ":s3_" + settings["exportName"]
+    name = cache_name(scope, mode)
+    with cache_directory(cache_path()) as directory, cache_lock(directory, name):
+        cached = read_cache(directory, name)
+        if valid := valid_cached_token(cached):
+            return valid
+        if mode == "client-credentials":
+            return service_token(directory, name, scope)
+        return device_token(directory, name, scope, cached.get("refresh_token"))
+
+
+def main() -> None:
     if not settings:
-        msg = "Copy the command from the workspace UI to fill the export settings."
+        msg = "Download the AWS config for an export from the workspace dashboard."
         raise CommandError(msg)
-    aws = shutil.which("aws")
-    if aws is None:
-        msg = "Install the AWS CLI before running this command."
+    mode = os.environ.get("DATALAB_S3_AUTH_MODE", "device")
+    if mode not in {"device", "client-credentials", "token"}:
+        msg = "DATALAB_S3_AUTH_MODE must be device, client-credentials, or token."
         raise CommandError(msg)
-    endpoint = urllib.parse.urlsplit(settings["endpoint"])
-    if (
-        endpoint.scheme != "https"
-        or not endpoint.hostname
-        or endpoint.username
-        or endpoint.password
-        or any(ord(char) < 33 for char in settings["endpoint"])
-    ):
-        msg = "The S3 endpoint must be an HTTPS URL without embedded credentials."
-        raise CommandError(msg)
-    region = settings.get("region")
-    if not region:
-        print("S3 region: ", end="", file=sys.stderr, flush=True)
-        with open("/dev/tty", encoding="utf-8") as terminal:
-            region = terminal.readline().strip()
-    if not region:
-        msg = "An S3 region is required."
-        raise CommandError(msg)
-    env = {name: value for name, value in os.environ.items() if not name.startswith("AWS_") and name != "BOTO_CONFIG"}
-    token = login()["access_token"] if settings["mode"] in {"device", "service"} else secret("Export access token: ")
-    env["AWS_ACCESS_KEY_ID"] = settings["signingId"]
-    env["AWS_SECRET_ACCESS_KEY"] = settings["signingId"]
-    env["AWS_SESSION_TOKEN"] = check_token(token)
-    with tempfile.TemporaryDirectory(prefix="workspace-s3-") as directory:
-        config = pathlib.Path(directory) / "config"
-        config.write_text("[default]\ns3 =\n    addressing_style = path\n")
-        credentials = pathlib.Path(directory) / "credentials"
-        credentials.touch(mode=0o600)
-        config.chmod(0o600)
-        env.update(
-            AWS_CONFIG_FILE=str(config),
-            AWS_SHARED_CREDENTIALS_FILE=str(credentials),
-            AWS_PROFILE="default",
-            AWS_DEFAULT_PROFILE="default",
-            AWS_EC2_METADATA_DISABLED="true",
-            AWS_PAGER="",
-            AWS_CLI_AUTO_PROMPT="off",
-            BOTO_CONFIG=os.devnull,
+    token, expiry = get_token(mode)
+    print(
+        json.dumps(
+            {
+                "Version": 1,
+                "AccessKeyId": settings["signingId"],
+                "SecretAccessKey": settings["signingId"],
+                "SessionToken": token,
+                "Expiration": datetime.fromtimestamp(expiry, timezone.utc).isoformat(),  # noqa: UP017
+            }
         )
-        command = [aws, "--endpoint-url", settings["endpoint"], "--region", region]
-        # Use the resolved AWS executable and literal arguments without a shell.
-        return subprocess.run([*command, "s3", "ls", "s3://" + settings["bucket"] + "/"], env=env, check=False).returncode  # noqa: S603
+    )
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        main()
     except CommandError as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)
     except Exception:
-        print("S3 command failed. Check the endpoint, credentials, export permission, and login availability.", file=sys.stderr)
+        print("AWS authentication failed. Check the export, credential files, and cache permissions.", file=sys.stderr)
         sys.exit(1)
