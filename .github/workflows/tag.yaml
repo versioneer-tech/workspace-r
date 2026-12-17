@@ -35,13 +35,13 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           COMMIT: ${{ github.sha }}
         run: |
-          python3 scripts/release_checks.py --repository "$REPOSITORY" --commit "$COMMIT" \
+          python3 scripts/release-checks.py --repository "$REPOSITORY" --commit "$COMMIT" \
             --run-id "$GITHUB_RUN_ID" --summary "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
 
   full_tests:
     needs: select_release_checks
     if: needs.select_release_checks.outputs.run_full_ci == 'true'
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/pr.yaml
 
   verify_release_commit:
     needs: [select_release_checks, full_tests]
@@ -60,18 +60,59 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           COMMIT: ${{ github.sha }}
-        run: python3 scripts/release_checks.py --repository "$REPOSITORY" --commit "$COMMIT" --check-protection
+        run: python3 scripts/release-checks.py --repository "$REPOSITORY" --commit "$COMMIT" --check-protection
 
-  candidate:
+  build_candidate:
     needs: verify_release_commit
     if: ${{ !cancelled() && needs.verify_release_commit.result == 'success' }}
-    uses: ./.github/workflows/candidate.yml
-    with:
-      version: ${{ github.ref_name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      candidate_id: ${{ steps.candidate.outputs.artifact-id }}
+      reports_id: ${{ steps.reports.outputs.artifact-id }}
+    env:
+      VERSION: ${{ github.ref_name }}
+      SOURCE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make ci-setup
+      - name: Build and smoke-test versioned candidate
+        run: make candidate smoke-candidate
+      - name: Save candidate
+        id: candidate
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/candidate/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      - name: Scan and verify saved candidate
+        run: make security security-verify
+      - name: Show scan summary
+        if: always()
+        run: |
+          if [[ -f build/security/summary.md ]]; then
+            cat build/security/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Security scan summary is unavailable. Check the failed prerequisite or scan step.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Retain reports and SBOMs
+        id: reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-security-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/security/
+          retention-days: 90
+          if-no-files-found: error
 
   publish:
-    needs: [verify_release_commit, candidate]
-    if: ${{ !cancelled() && needs.verify_release_commit.result == 'success' && needs.candidate.result == 'success' }}
+    needs: [verify_release_commit, build_candidate]
+    if: ${{ !cancelled() && needs.verify_release_commit.result == 'success' && needs.build_candidate.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -82,8 +123,8 @@ jobs:
       SOURCE_COMMIT: ${{ github.sha }}
       REPOSITORY: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
-      CANDIDATE_ID: ${{ needs.candidate.outputs.candidate-id }}
-      REPORTS_ID: ${{ needs.candidate.outputs.reports-id }}
+      CANDIDATE_ID: ${{ needs.build_candidate.outputs.candidate_id }}
+      REPORTS_ID: ${{ needs.build_candidate.outputs.reports_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,12 +132,12 @@ jobs:
       - run: make ci-setup
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.candidate.outputs.candidate-id }}
+          artifact-ids: ${{ needs.build_candidate.outputs.candidate_id }}
           path: build/candidate
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.candidate.outputs.reports-id }}
+          artifact-ids: ${{ needs.build_candidate.outputs.reports_id }}
           path: build/security
           merge-multiple: true
       - run: make security-verify
@@ -131,7 +172,7 @@ jobs:
           build/tools/uv run --locked python -m scripts.publish_docs --tag "$VERSION"
 
   required_publication:
-    needs: [select_release_checks, full_tests, verify_release_commit, candidate, publish, documentation]
+    needs: [select_release_checks, full_tests, verify_release_commit, build_candidate, publish, documentation]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -145,7 +186,7 @@ jobs:
           import json, os
           needs = json.loads(os.environ['RESULTS'])
           required = {'select_release_checks', 'full_tests', 'verify_release_commit',
-                      'candidate', 'publish', 'documentation'}
+                      'build_candidate', 'publish', 'documentation'}
           if set(needs) != required:
               raise SystemExit('Publication job set is incomplete or unexpected')
           selection = needs['select_release_checks'].get('outputs', {}).get('run_full_ci')

@@ -1,8 +1,8 @@
 # Workspace permissions
 
-Workspace roles control API access. Profile roles control one vcluster profile
-or S3 export. The API reads roles from the token; selecting a connection does
-not grant access.
+Workspace roles control API access. A profile role grants access to one
+vcluster profile or private S3 export. The API reads roles from the token.
+Use a connection selector to choose from the connections those roles permit.
 
 ## Workspace roles
 
@@ -13,9 +13,9 @@ not grant access.
 | `ws_api` | Read connection metadata and permitted service credentials. No resource management. |
 | `workspace-api:admin` | Create, delete, and manage workspaces globally. Does not supply workspace or profile roles. |
 
-Both human roles and the service account can select all vcluster profiles,
-including cluster-admin, and all S3 exports. The service account has no human
-workspace roles.
+Both human roles and the service account can select granted vcluster profiles,
+including cluster-admin, and private S3 exports. The service account has no
+human workspace roles.
 
 See [human and agent access](workspace-tokens.md) to select an identity and
 scopes. Available scopes depend on provider role grants and configuration.
@@ -28,7 +28,7 @@ scopes. Available scopes depend on provider role grants and configuration.
 | PostgreSQL, Valkey, registry, or custom connection | `ws_api`, `ws_access`, `ws_admin`, or global administration. |
 | Vcluster namespace profile | `vclusters_<instance>_<profile>`. |
 | Vcluster cluster-admin | `vclusters_<instance>_cluster-admin`; no workspace admin role is needed. |
-| S3 export | `s3_<export>`; no `ws_api` role is needed. |
+| Private S3 export | `s3_<export>` alone. |
 | OAuth2 client secret | The target workspace's `ws_access` or `ws_admin`. Global administration alone is insufficient. |
 
 Profile-only tokens return their selected connections without general
@@ -60,7 +60,8 @@ Workspace responses use `Cache-Control: no-store`.
 
 ## Connection errors
 
-If a connection has no `credentials`, check its `resolution_error`:
+If an authorized request for credentials returns none, check the connection's
+`resolution_error`.
 
 | Error | Action |
 | --- | --- |
@@ -74,7 +75,12 @@ If a connection has no `credentials`, check its `resolution_error`:
 ## S3 exports
 
 An export gives read access to a bucket or prefix through a virtual bucket.
-Request `resolve_connections=s3-export:project-a` with role `s3_project-a`:
+For a ready public export, use the endpoint and virtual bucket with unsigned
+S3 requests. The S3 endpoint accepts anonymous reads.
+
+For private exports, request the connection from the API with the matching export
+role. For workspace `ws-alice` and export `project-a`, use
+`resolve_connections=s3-export:project-a` and role `s3_project-a`.
 
 | Field | Value for workspace `ws-alice`, export `project-a` |
 | --- | --- |

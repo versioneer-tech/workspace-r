@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release-tags:
-        description: Published tags separated by spaces; empty selects supported releases
+        description: 'Published tags separated by commas; empty selects supported releases'
         type: string
         default: ''
 
@@ -17,24 +17,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  select:
+  releases:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
-      count: ${{ steps.select.outputs.count }}
+      matrix: ${{ steps.releases.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: select
+      - name: Select supported releases
+        id: releases
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          TAGS: ${{ inputs.release-tags }}
+          RELEASE_TAGS: ${{ inputs.release-tags }}
         run: |
           set -euo pipefail
-          if ! matrix="$(python3 -m scripts.release select --repository "$REPOSITORY" --tags "$TAGS")"; then
+          if ! matrix="$(python3 -m scripts.release select --repository "$REPOSITORY" --tags "$RELEASE_TAGS")"; then
             echo '::error::Release selection failed. Scheduled scans require supported published release evidence; check the selection error above.'
             echo 'Release security failed during release selection. No scans ran; see the selection error in the job log.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
@@ -45,10 +45,9 @@ jobs:
             exit 1
           fi
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
-          printf 'count=%s\n' "$(jq '.include | length' <<< "$matrix")" >> "$GITHUB_OUTPUT"
 
   scan:
-    needs: select
+    needs: releases
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -57,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 2
-      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.releases.outputs.matrix) }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPOSITORY: ${{ github.repository }}
@@ -71,9 +70,10 @@ jobs:
         env:
           ACTOR: ${{ github.actor }}
         run: printf '%s' "$GH_TOKEN" | build/tools/crane auth login ghcr.io --username "$ACTOR" --password-stdin
-      - run: |
-          python3 -m scripts.release download --repository "$REPOSITORY" --tag "$TAG"
-          python3 -m scripts.security scan
+      - name: Download and verify published artifacts
+        run: python3 -m scripts.release download --repository "$REPOSITORY" --tag "$TAG"
+      - name: Scan saved release and exact source inputs
+        run: python3 -m scripts.security scan
       - name: Show scan summary
         if: always()
         run: |

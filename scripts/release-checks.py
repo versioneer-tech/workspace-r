@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import quote
 
 ALWAYS = {"changes", "documentation", "required_checks"}
-FULL = ALWAYS | {"candidate / candidate"}
+FULL = ALWAYS | {"security_checks"}
 
 
 def api(path: str) -> Any:
@@ -32,13 +32,13 @@ def pages(path: str, key: str) -> Iterator[dict[str, Any]]:
         page += 1
 
 
-def jobs_for(repository: str, run: dict[str, Any], prefix: str = "") -> dict[str, str | None]:
+def jobs_for(repository: str, run: dict[str, Any]) -> dict[str, str | None]:
     path = f"repos/{repository}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?"
-    return {job["name"][len(prefix) :]: job["conclusion"] for job in pages(path, "jobs") if job["name"].startswith(prefix)}
+    return {job["name"]: job["conclusion"] for job in pages(path, "jobs")}
 
 
 def docs_only(jobs: dict[str, str | None]) -> bool:
-    return all(jobs.get(name) == "success" for name in ALWAYS) and jobs.get("candidate", jobs.get("candidate / candidate")) == "skipped"
+    return all(jobs.get(name) == "success" for name in ALWAYS) and jobs.get("security_checks") == "skipped"
 
 
 def require_protected_branch(repository: str, commit: str | None = None) -> str:
@@ -63,12 +63,14 @@ def release_attempts(repository: str, commit: str, current_run: int, report: Cal
             continue
         latest = run["run_attempt"] - (run["id"] == current_run)
         for attempt in range(latest, 0, -1):
-            jobs = jobs_for(repository, {**run, "run_attempt": attempt}, "full_tests / ")
+            all_jobs = jobs_for(repository, {**run, "run_attempt": attempt})
+            prefix = "full_tests / "
+            jobs = {name.removeprefix(prefix): result for name, result in all_jobs.items() if name.startswith(prefix)}
             link = f"{run['html_url']}/attempts/{attempt}"
             if all(jobs.get(name) == "success" for name in FULL):
                 report(f"Reuse full release CI for `{commit}`: {link}")
                 return True, []
-            if jobs:
+            if jobs or ("full_tests" in all_jobs and all_jobs["full_tests"] != "skipped"):
                 failures.append(f"{link}: full CI failed or is incomplete")
     return False, failures
 
@@ -107,7 +109,7 @@ def select(repository: str, commit: str, current_run: int, wait_seconds: int, re
     while True:
         runs = [
             run
-            for run in pages(f"repos/{repository}/actions/workflows/ci.yml/runs?head_sha={quote(commit)}&", "workflow_runs")
+            for run in pages(f"repos/{repository}/actions/workflows/pr.yaml/runs?head_sha={quote(commit)}&", "workflow_runs")
             if run["head_sha"] == commit and run["head_branch"] == branch and run["event"] in {"push", "workflow_dispatch"}
         ]
         pending = []

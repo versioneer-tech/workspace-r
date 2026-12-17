@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - name: Install locked Python tooling
         run: |
-          python3 scripts/install_tools.py uv
+          python3 scripts/install-tools.py uv
           build/tools/uv sync --locked
       - run: build/tools/uv run --locked python -m scripts.check_tool_updates
       - name: Show update summary

@@ -7,6 +7,8 @@ import argparse
 import hashlib
 import json
 import platform
+import re
+import shutil
 import tarfile
 import tempfile
 import urllib.request
@@ -15,13 +17,17 @@ from typing import Any
 
 
 def install(name: str, spec: dict[str, Any], destination: Path) -> None:
+    expected = spec.get("sha256")
+    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+        message = f"{name}: missing fixed SHA-256"
+        raise ValueError(message)
     with tempfile.TemporaryDirectory(prefix="workspace-r-tool-") as temporary:
         archive = Path(temporary) / "download"
-        with urllib.request.urlopen(spec["url"], timeout=60) as response:  # noqa: S310
-            archive.write_bytes(response.read())
+        with urllib.request.urlopen(spec["url"], timeout=60) as response, archive.open("wb") as output:  # noqa: S310
+            shutil.copyfileobj(response, output)
         with archive.open("rb") as stream:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
-        if actual != spec["sha256"]:
+        if actual != expected:
             message = f"{name}: download checksum does not match"
             raise ValueError(message)
         with tarfile.open(archive) as bundle:

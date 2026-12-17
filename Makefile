@@ -8,7 +8,7 @@ export PATH := $(abspath build/tools):$(PATH)
 .PHONY: ci-setup check-docs check-runtime candidate smoke-candidate security security-verify
 
 ci-setup:
-	python3 scripts/install_tools.py uv trivy gitleaks crane
+	python3 scripts/install-tools.py uv trivy gitleaks crane
 	$(UV) sync --locked --extra prod
 
 check-docs:

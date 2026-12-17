@@ -35,9 +35,10 @@ def version_key(tag: str) -> tuple[int, int, int, int, int]:
     return int(major), int(minor), int(patch), {"alpha": 0, "beta": 1, "rc": 2, None: 3}[stage], int(number or 0)
 
 
-def select(items: list[dict[str, Any]], requested: list[str]) -> list[str]:
+def select_releases(items: list[dict[str, Any]], tags: str = "") -> list[str]:
     published = {item["tag_name"]: item for item in items if not item["draft"] and security.VERSION.fullmatch(item["tag_name"])}
-    if requested:
+    if tags.strip():
+        requested = [tag.strip() for tag in tags.split(",")]
         if any(tag not in published for tag in requested):
             message = "Every requested tag must identify a published release"
             raise ValueError(message)
@@ -97,7 +98,17 @@ def upload_assets(repository: str, tag: str, assets: list[Path]) -> bool:
     # The REST tag endpoint returns published releases only.
     info = json.loads(result.stdout)
     draft = info["isDraft"]
-    existing_names = {asset["name"] for asset in info["assets"]}
+    existing = [asset["name"] for asset in info["assets"]]
+    existing_names = set(existing)
+    expected_names = {path.name for path in assets}
+    if len(existing_names) != len(existing) or existing_names - expected_names:
+        message = "Release has unexpected or duplicate assets"
+        raise ValueError(message)
+    if not draft and existing_names != expected_names:
+        message = "Published release is missing a checked asset"
+        raise ValueError(message)
+
+    # Check all existing files before making any changes to the draft.
     with tempfile.TemporaryDirectory(prefix="workspace-r-release-") as temporary:
         for path in assets:
             if path.name in existing_names:
@@ -105,11 +116,9 @@ def upload_assets(repository: str, tag: str, assets: list[Path]) -> bool:
                 if security.checksum(Path(temporary) / path.name) != security.checksum(path):
                     message = "Existing release asset differs: " + path.name
                     raise ValueError(message)
-            elif draft:
+        for path in assets:
+            if path.name not in existing_names:
                 security.run(["gh", "release", "upload", tag, "--repo", repository, path])
-            else:
-                message = "Published release is missing a checked asset"
-                raise ValueError(message)
     return draft
 
 
@@ -176,14 +185,14 @@ def main() -> None:
     parser.add_argument("--repository", required=True)
     parser.add_argument("--commit")
     parser.add_argument("--tag")
-    parser.add_argument("--tags", default="")
+    parser.add_argument("--tags", default="", help="Comma-separated published release tags")
     parser.add_argument("--candidate", type=Path, default=Path("build/candidate"))
     parser.add_argument("--reports", type=Path, default=Path("build/security"))
     parser.add_argument("--candidate-id", default="")
     parser.add_argument("--reports-id", default="")
     args = parser.parse_args()
     if args.command == "select":
-        print(json.dumps({"include": [{"tag": tag} for tag in select(releases(args.repository), args.tags.split())]}))
+        print(json.dumps({"include": [{"tag": tag} for tag in select_releases(releases(args.repository), args.tags)]}))
     elif args.command == "download":
         try:
             download(args.repository, args.tag, args.candidate)

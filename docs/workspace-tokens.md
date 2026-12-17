@@ -1,10 +1,9 @@
 # Human and agent access
 
-Sign in with your own account. For an agent, select your identity or the workspace
-service account, choose the scopes it needs, and give it only the access token.
-You need a ready connection, a reachable endpoint, and the required
-[workspace or profile roles](permissions.md). Ask the workspace admin for
-membership; ask the platform operator if a service is not ready or reachable.
+Use [human login](#human-login) when you run kubectl yourself. For an agent,
+[issue a token with selected scopes](#agent-access) and give it only that token.
+Both paths need a ready connection, a reachable endpoint, and the required
+[workspace or profile roles](permissions.md).
 
 ## Human login
 
@@ -25,7 +24,7 @@ permission after `--scope` with the assigned namespace scope, for example
 `ws-alice:vclusters_vc0_demo`, and select namespace `demo` in kubectl. Keep the
 server, CA, and helper. A downloaded namespace profile uses supplied-token
 mode and does not start device login. See the
-[provider login guide](https://github.com/versioneer-tech/provider-datalab/blob/main/docs/how-to-guides/vcluster.md#human-access)
+[provider login guide](https://provider-datalab.versioneer.at/1.0.0-rc.6/how-to-guides/vcluster-access/#human-access)
 for the scope-edit command and login cache details.
 
 The client ID and secret identify the workspace client; browser approval
@@ -94,7 +93,7 @@ Keycloak policy; selecting scopes does not change account permissions.
 | --- | --- |
 | Namespace profile `demo` in `vc0` | `ws-alice:vclusters_vc0_demo` |
 | Cluster-admin in `vc0` | `ws-alice:vclusters_vc0_cluster-admin` |
-| S3 export `project-a` | `ws-alice:s3_project-a` |
+| Private S3 export `project-a` | `ws-alice:s3_project-a` |
 | PostgreSQL, Valkey, registry, or custom credentials | `ws-alice:ws_api` |
 
 A profile-only token must omit `ws_api`, human workspace roles, and unselected

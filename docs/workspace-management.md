@@ -1,10 +1,9 @@
 # Manage a workspace
 
-Open `/workspaces` and select your workspace. Use the dashboard for connections
-and credentials, or **Management** to change resources. Controls depend on your
-[permissions](permissions.md) and installed providers.
-You need the platform URL, a login account, and membership of the workspace.
-If the workspace is missing, ask its admin to check membership.
+Open `/workspaces` on your platform, sign in, and select your workspace. If it
+is missing, ask its admin to check your membership. The dashboard shows services
+and connections. Use **Management** to request changes. Available actions depend
+on your [permissions](permissions.md) and the installed providers.
 
 ## Get connection details
 
@@ -27,7 +26,8 @@ Use the endpoint and credentials from the selected ready connection:
 | Virtual Kubernetes | Download the kubeconfig, then follow [human login](workspace-tokens.md#human-login) or [headless kubectl](workspace-tokens.md#headless-kubectl). |
 | PostgreSQL | Set the host, port, user, password, and database in a PostgreSQL client. Use `host_external` when supplied for access outside the cluster. |
 | Valkey | Use a Redis-compatible client with the supplied host, port, user, password, and database. Add the configured prefix to keys. |
-| S3 | Set the endpoint, region, access key, and secret key in an S3 client. For an export, also set the session token and use its virtual bucket. |
+| S3 bucket | Set the endpoint, region, access key, and secret key in your client. |
+| S3 export | Use the published endpoint and virtual bucket. For a private export, use the keys and session token. For a public export, use unsigned requests. See [S3 exports](permissions.md#s3-exports). |
 
 Cluster-local `.svc` hosts need access from the service network. If no external
 endpoint is published, ask the platform operator for the supported network
@@ -102,7 +102,7 @@ private exports. Members with `ws_access` can view exports.
 Each export is read-only and has a fixed source. The dashboard shows its
 visibility, readiness, browser and STAC links, and available S3 access.
 The provider permits up to 20 exports; see its
-[source and name rules](https://provider-datalab.versioneer.at/how-to-guides/s3-exports/#virtual-exports).
+[source and name rules](https://provider-datalab.versioneer.at/1.0.0-rc.6/how-to-guides/s3-exports/#virtual-exports).
 
 ## Stores
 

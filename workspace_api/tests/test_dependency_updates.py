@@ -1,15 +1,35 @@
 # Copyright 2026, EOX (https://eox.at) and Versioneer (https://versioneer.at)
 # SPDX-License-Identifier: Apache-2.0
 
+import io
 import json
+import runpy
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
 from scripts import check_image_updates
+
+INSTALL_TOOLS = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/install-tools.py"))
+
+
+@pytest.mark.parametrize("checksum, error", [(None, "missing fixed SHA-256"), ("a" * 64, "download checksum does not match")])
+def test_tool_installer_preserves_existing_binary_on_checksum_failure(tmp_path, monkeypatch, checksum, error):
+    download = Mock(return_value=io.BytesIO(b"changed archive"))
+    monkeypatch.setattr(INSTALL_TOOLS["urllib"].request, "urlopen", download)
+    target = tmp_path / "example-tool"
+    target.write_bytes(b"previously installed")
+    spec = {"url": "https://example.test/tool.tar.gz", "member": "example-tool"}
+    if checksum is not None:
+        spec["sha256"] = checksum
+    with pytest.raises(ValueError, match=error):
+        INSTALL_TOOLS["install"](target.name, spec, tmp_path)
+    assert target.read_bytes() == b"previously installed"
+    assert download.call_count == (0 if checksum is None else 1)
 
 
 @pytest.mark.parametrize("outcome", ["unchanged", "changed", "invalid", "unavailable"])

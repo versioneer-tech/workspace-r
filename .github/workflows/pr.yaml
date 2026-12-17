@@ -49,15 +49,53 @@ jobs:
           PRE_COMMIT_HOME: ${{ runner.temp }}/pre-commit
           KUBECONFIG: ${{ runner.temp }}/no-cluster-config
 
-  candidate:
+  security_checks:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
-    uses: ./.github/workflows/candidate.yml
-    with:
-      version: 0.0.0.dev0+${{ github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: 0.0.0.dev0+${{ github.sha }}
+      SOURCE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make ci-setup
+      - name: Build and smoke-test saved candidate
+        run: make candidate smoke-candidate
+      - name: Save candidate
+        id: candidate
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/candidate/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      - name: Scan and verify saved candidate
+        run: make security security-verify
+      - name: Show scan summary
+        if: always()
+        run: |
+          if [[ -f build/security/summary.md ]]; then
+            cat build/security/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Security scan summary is unavailable. Check the failed prerequisite or scan step.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Retain reports and SBOMs
+        id: reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/security/
+          retention-days: 90
+          if-no-files-found: error
 
   required_checks:
-    needs: [changes, documentation, candidate]
+    needs: [changes, documentation, security_checks]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -70,12 +108,12 @@ jobs:
           python3 - <<'PY'
           import json, os
           needs = json.loads(os.environ['RESULTS'])
-          assert set(needs) == {'changes', 'documentation', 'candidate'}
+          assert set(needs) == {'changes', 'documentation', 'security_checks'}
           assert needs['changes']['result'] == 'success'
           assert needs['documentation']['result'] == 'success'
           selection = needs['changes']['outputs'].get('docs_only')
           assert selection in {'true', 'false'}
           docs = selection == 'true'
           expected = 'skipped' if docs else 'success'
-          assert needs['candidate']['result'] == expected
+          assert needs['security_checks']['result'] == expected
           PY

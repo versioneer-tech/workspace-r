@@ -1,19 +1,40 @@
 # Platform operations
 
-Use [README deployment instructions](https://github.com/versioneer-tech/workspace-r/blob/main/README.md#deployment)
-and the [security requirements](https://github.com/versioneer-tech/workspace-r/blob/main/SECURITY.md#deployment-boundary)
-for setup. This guide covers operation of an installed platform.
+## Deploy workspace-r
 
-## Provider readiness
+1. Install [Provider Storage](https://github.com/versioneer-tech/provider-storage)
+   for buckets, [Provider Datalab](https://github.com/versioneer-tech/provider-datalab)
+   for workspace services, or both. Follow the [provider configuration](#provider-configuration)
+   and [cluster access](#cluster-access) requirements below.
+2. Deploy the [workspace-r release image](https://github.com/versioneer-tech/workspace-r/pkgs/container/workspace-r)
+   by digest with a Kubernetes ServiceAccount or a mounted kubeconfig. The
+   container listens on port 8181. Set `UI_MODE=ui` to serve the web UI.
+3. Restrict access to a TLS-enabled OpenID Connect gateway. Use `AUTH_MODE=gateway`,
+   configure the [identity provider](#identity-provider-and-proxy-dependencies),
+   and follow the [security requirements](https://github.com/versioneer-tech/workspace-r/blob/main/SECURITY.md#deployment-boundary).
+4. Check [provider readiness](#provider-readiness) and verify [client access](#check-access).
 
-Check `GET /status` for configuration switches. It does not check provider
-discovery or service readiness. Check the selected workspace and service's
-published readiness.
+To build a local image with the API and UI, run this from the repository root.
 
-Storage and Datalab can run independently. Missing or disabled providers hide
-their features. For workspace creation choices, check the installed API versions,
-Composition references, and EnvironmentConfig labels against
-[provider configuration](#provider-configuration).
+```bash
+docker build --pull --build-arg VERSION=0.0.0+local -t workspace-r .
+```
+
+### Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PREFIX_FOR_NAME` | Empty | Prefix for workspace resource names. |
+| `DISABLE_STORAGE` | `false` | Hide Storage features without deleting resources. |
+| `DISABLE_DATALAB` | `false` | Hide Datalab features without deleting resources. |
+| `STORES` | `postgres,valkey` | Enabled store types. An empty value disables stores. Unknown values stop startup. |
+| `USE_VCLUSTER` | `false` | Add an initial `vc0` instance when creating a Datalab. |
+| `UI_MODE` | `no` | Set to `ui` to serve the web UI. |
+| `FRONTEND_URL` | `/ui/management` | Built UI path or development server URL. |
+| `AUTH_MODE` | `gateway` | Use gateway authentication. Set to `no` only for local development. |
+| `AUTH_AUDIENCE` | `workspace-api` | Required audience in incoming tokens. |
+| `AUTH_DEBUG` | `false` | Log role summaries for authentication checks. |
+| `OAUTH_TIMEOUT_SECONDS` | `10` | Timeout for each discovery or JWKS request when validating S3 export tokens. |
 
 ## Provider configuration
 
@@ -22,9 +43,8 @@ Composition references, and EnvironmentConfig labels against
 | Provider Storage | `Storage`, `versioneer.at/v1` |
 | Provider Datalab | `Datalab`, `versioneer.at/v1` |
 
-Install each provider's backing operators. Its CRD and Compositions must use
-the listed API version. `GET /status` reports configuration switches, not
-provider discovery or compatibility.
+Install each enabled provider's backing operators. Its CRD and Compositions
+must use the listed API version. Missing or disabled providers hide their features.
 
 ### Workspace environments
 
@@ -70,10 +90,11 @@ remaining consumers, and the RBAC above when blocked. See the
 
 Enable device authorization, service accounts, and standard token exchange on
 the confidential workspace client. Grant both human groups and the service
-account all vcluster profiles, including cluster-admin, and S3 exports. Both human roles can read the
-shared client secret; it permits issuance for any assigned service-account
-profile. Give agents only selected access tokens and keep human roles off the
-service account. See [human and agent access](workspace-tokens.md).
+account the vcluster profile roles, including cluster-admin, and the private S3
+export roles. Both human roles can read the shared client secret, which permits
+issuance for any assigned service-account profile. Give agents only selected
+access tokens and keep human roles off the service account. See
+[human and agent access](workspace-tokens.md).
 
 Use optional scopes for each profile and `<workspace>:ws_api` for general service
 credentials. Default scopes and `:interactive` must not add these roles. Omit
@@ -94,15 +115,23 @@ revocation. Immediate rejection needs checks on every access path; source does
 not establish this. Static service credentials need separate revocation or
 rotation. See [token revocation](https://www.rfc-editor.org/rfc/rfc7009.html#section-3).
 
-Declare S3 exports in `spec.s3.exports` and configure S3 routing. The provider
-must publish ready `status.s3` endpoints and profiles with the declared name,
-role, scope, signing identifier, and virtual bucket. See
-[S3 export fields](permissions.md#s3-exports).
+Declare S3 exports in `spec.s3.exports` and configure S3 routing. Find the
+named export in `status.exports`. For S3 access, check `s3.ready`,
+`s3.endpointUrl`, and the virtual bucket name. Private exports also need
+`s3.signingId`. For browser and catalog links, check `http.ready` on the same
+entry. See [S3 export fields](permissions.md#s3-exports).
 
 Do not add anonymous login exceptions or log tokens or credential responses.
 Published kubeconfigs are returned unchanged. After provider or API changes,
 verify token claims, selected profiles, expiry, logout, revocation, and service
 access; source does not prove deployed enforcement.
+
+## Provider readiness
+
+Use `GET /status` to check API health and which provider features are enabled.
+Check the selected workspace and service for published readiness. If workspace
+creation is missing an option, check the installed API versions, Composition
+references, and [EnvironmentConfig labels](#workspace-environments).
 
 ## Check access
 
@@ -123,7 +152,7 @@ configuration does not prove that the deployed gateway and Keycloak enforce it.
 | --- | --- |
 | Workspace or management controls are missing | Installed provider, workspace role, and enabled features. |
 | A service stays unready or a saved change does not appear | Current resource generation, provider reconciliation conditions/events, and published status. Check dependent operators and services before retrying. |
-| A connection has no credentials | Its [resolution error](permissions.md#connection-errors), Secret reference, and API read permission. |
+| A connection is missing required credentials | Its [resolution error](permissions.md#connection-errors), Secret reference, and API read permission. |
 | kubectl cannot authenticate | Selected profile role, token audience/expiry, and the helper's credential files. |
 | kubectl returns `Forbidden` | The token's profile role and virtual cluster RoleBinding or ClusterRoleBinding. |
 | A service connection times out | Published endpoint, DNS, route, and network policy from the client network. |

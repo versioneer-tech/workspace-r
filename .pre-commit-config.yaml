@@ -67,7 +67,7 @@ repos:
         language: system
       - id: docs-links
         name: Documentation links and anchors
-        entry: uv run --locked python -m scripts.check_docs
+        entry: uv run --locked python scripts/check-docs.py
         language: system
         always_run: true
         pass_filenames: false

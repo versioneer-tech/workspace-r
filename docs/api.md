@@ -19,15 +19,15 @@ platform gateway. It must include the API audience and the required
 
 Use [connection selectors](permissions.md#select-connections) to request only
 the credentials you need. First request `resolve_connections=none` to find the
-published `type` and `name`, then resolve the selected connection. Check that it
-is ready, has the required `credentials`, and has no `resolution_error` before
-making a service request. HTTP success alone does not confirm service access.
-Credential responses use `Cache-Control: no-store`.
+published `type` and `name`, then resolve the selected connection. Check its
+readiness and any `resolution_error`. Use the returned `credentials` where
+required. Public S3 exports use unsigned requests. Make a service request
+to confirm access. Credential responses use `Cache-Control: no-store`.
 
-On `401`, check token validity and audience; on `403`, check roles for the
-operation. Check the workspace name on `404`. For a successful response without
-credentials, use the [connection errors](permissions.md#connection-errors);
-for provider or service failures, use [operations](operations.md#diagnose-failures).
+On `401`, check token validity and audience. On `403`, check roles for the
+operation. Check the workspace name on `404`. If credential retrieval fails,
+see [connection errors](permissions.md#connection-errors). For provider or
+service failures, see [operations](operations.md#diagnose-failures).
 
 The API reads published provider status for dashboard data. Management changes
 update the requested configuration; wait for provider status before assuming

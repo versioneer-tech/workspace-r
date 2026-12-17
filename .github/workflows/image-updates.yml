@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - name: Install locked report tools
         run: |
-          python3 scripts/install_tools.py uv crane
+          python3 scripts/install-tools.py uv crane
           build/tools/uv sync --locked
       - run: build/tools/uv run --locked python -m scripts.check_image_updates
       - name: Show image summary

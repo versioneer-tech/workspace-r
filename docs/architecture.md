@@ -18,8 +18,9 @@ Providers reconcile requested configuration into services and publish their
 observed state and connection references. The dashboard uses that status;
 management reads use the declarations needed for edits.
 
-Credential resolution reads only permitted, selected Secret references. S3
-exports instead use the caller's validated access token with public signing
-settings. Downloaded kubeconfigs retain the provider's login helper and do not
-grant access by themselves. See [permissions](permissions.md) and the
+Credential resolution reads only permitted, selected Secret references.
+Private S3 exports use the caller's validated access token with published
+signing settings. Public exports allow unsigned reads. Downloaded kubeconfigs
+retain the provider's login helper. The caller still needs a token for the
+selected profile. See [permissions](permissions.md) and the
 [security boundary](https://github.com/versioneer-tech/workspace-r/blob/main/SECURITY.md#deployment-boundary).
