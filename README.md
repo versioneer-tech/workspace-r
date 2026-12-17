@@ -16,8 +16,9 @@ that the providers apply.
 
 ## Documentation
 
-Browse the [published documentation](https://workspace-r.versioneer.at/1.0.0-rc.4/)
-and use its version menu to choose your release.
+Browse the [published documentation](https://workspace-r.versioneer.at/)
+and choose your release in the version menu. See the [changelog](CHANGELOG.md)
+for release notes.
 
 <!-- markdownlint-disable-next-line MD033 -->
 <a id="deployment"></a>

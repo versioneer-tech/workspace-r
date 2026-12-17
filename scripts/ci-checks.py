@@ -44,6 +44,9 @@ def select_checks(base: str | None, head: str | None = None, root: Path | None =
         revisions = [git(root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip() for ref in refs]
         # Both rename paths must participate in check selection.
         options = ("--name-only", "--no-renames", "-z")
+        # Compare committed changes separately from local edits that could undo them.
+        if head is None:
+            revisions.append("HEAD")
         changed = git(root, "diff", *options, *revisions, "--")
         if head is None:
             # Staged and unstaged edits can cancel in the combined comparison.

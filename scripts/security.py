@@ -12,6 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 from datetime import UTC, date, datetime
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ UI_BUILD_FIELDS = ("npm_sha256", "lockfile_sha256")
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?")
 BUILD_IMAGES = {"build-api.tar": "test-workspace-r:api-checks", "build-ui.tar": "test-workspace-r:ui-checks"}
 SOURCE_INVENTORIES = {"uv.lock": "uv", "scripts/external/package-lock.json": "npm", "workspace_ui/management/package-lock.json": "npm"}
+NPM_PROJECTS = ("workspace_ui/management", "scripts/external")
 
 VulnerabilityExceptions = dict[tuple[str, ...], dict[str, Any]]
 
@@ -246,7 +248,12 @@ def verify_reports(candidate: Path, reports: Path, manifest: dict[str, Any]) -> 
     required = {"tool-versions.json", "npm-audit.json", VULNERABILITY_EXCEPTIONS.name, "external-components.json", "summary.md"}
     required.update(name + suffix for name in scopes for suffix in (".json", ".cdx.json"))
     if (
-        not summary["passed"]
+        summary.get("passed") is not True
+        or summary.get("errors") != []
+        or summary.get("commit") != manifest["commit"]
+        or summary.get("image_digest") != manifest["image_digest"]
+        or set(summary.get("scopes", {})) != {label for label, _ in scopes.values()} | {"native-audits"}
+        or any(item.get("passed") is not True or item.get("blocking") != 0 for item in summary["scopes"].values())
         or not required <= summary["files"].keys()
         or summary["manifest_sha256"] != checksum(candidate / "security-manifest.json")
     ):
@@ -473,44 +480,89 @@ def assess(
     return assessment
 
 
+@cache
+def audit_image() -> str:
+    # Build only the pinned npm tool stage. Daily scans never build release sources.
+    result = run(
+        ["docker", "build", "--quiet", "--target", "ui-deps", "-"],
+        input=(ROOT / "Dockerfile").read_text(),
+        text=True,
+        capture_output=True,
+        timeout=300,
+    )
+    image = result.stdout.strip()
+    if not DIGEST.fullmatch(image):
+        msg = "Missing npm tool image ID"
+        raise ValueError(msg)
+    return image
+
+
+def npm_command(source: Path | None = None) -> list[str]:
+    args = ["docker", "run", "--rm", "--read-only", "--user", "node", "--tmpfs", "/cache", "-e", "npm_config_cache=/cache/npm"]
+    if source is None:
+        return [*args, "--network", "none", audit_image(), "npm", "--version"]
+    return [
+        *args,
+        "--mount",
+        f"type=bind,src={source.resolve()},dst=/audit,readonly",
+        "--workdir",
+        "/audit",
+        audit_image(),
+        "npm",
+        "audit",
+        "--json",
+        "--ignore-scripts",
+    ]
+
+
 def tool_versions(reports: Path, cache: Path) -> None:
     version = json.loads(run([tool("trivy"), "--cache-dir", cache, "--version", "--format", "json"], capture_output=True, text=True).stdout)
+    npm = run(npm_command(), capture_output=True, text=True, timeout=30).stdout.strip()
     write_json(
         reports / "tool-versions.json",
         {
             "trivy": version,
             "tools": json.loads((ROOT / "scripts/tools.json").read_text()),
-            "npm": run(["npm", "--version"], capture_output=True, text=True).stdout.strip(),
+            "npm": npm,
         },
     )
+    if "npm@" + npm != json.loads((ROOT / "workspace_ui/management/package.json").read_text())["packageManager"]:
+        msg = "Native npm audit tool differs from the pinned frontend version"
+        raise ValueError(msg)
 
 
 def audit_sources(source: Path, reports: Path) -> dict[str, Any]:
     audits = {}
-    for directory in ("workspace_ui/management", "scripts/external"):
-        result = subprocess.run(
-            ["npm", "audit", "--json", "--ignore-scripts"], cwd=source / directory, capture_output=True, text=True, check=False, timeout=120
-        )
+    for directory in NPM_PROJECTS:
+        result = subprocess.run(npm_command(source / directory), capture_output=True, text=True, check=False, timeout=120)
         (reports / (directory.replace("/", "-") + "-audit.log")).write_text(result.stdout + result.stderr)
         audit = json.loads(result.stdout)
         audits[directory] = audit
         write_json(reports / "npm-audit.json", audits)
-        if result.returncode not in {0, 1} or "error" in audit or "vulnerabilities" not in audit:
+        if result.returncode not in {0, 1} or not isinstance(audit, dict) or (result.returncode and not audit.get("vulnerabilities")):
             message = "npm audit failed"
             raise ValueError(message)
     return audits
 
 
-def audit_findings(source: Path, audits: dict[str, Any]) -> list[dict[str, Any]]:
-    if set(audits) != {"workspace_ui/management", "scripts/external"}:
-        message = "Missing native dependency audit"
-        raise ValueError(message)
-    results = []
-    for directory, audit in audits.items():
-        packages = json.loads((source / directory / "package-lock.json").read_text())["packages"]
-        findings: list[dict[str, Any]] = []
-        for name, finding in audit["vulnerabilities"].items():
-            findings.extend(
+def audit_packages(audit: dict[str, Any], packages: dict[str, Any]) -> list[dict[str, Any]]:
+    if not isinstance(audit, dict) or "error" in audit or not isinstance(audit.get("vulnerabilities"), dict):
+        msg = "Invalid native npm audit"
+        raise ValueError(msg)
+    findings = []
+    for name, finding in audit["vulnerabilities"].items():
+        if not isinstance(finding, dict) or finding.get("severity") not in ("info", "low", "moderate", "high", "critical"):
+            msg = f"Missing npm audit severity for {name}"
+            raise ValueError(msg)
+        nodes = finding.get("nodes")
+        if not isinstance(nodes, list) or not nodes:
+            msg = f"Missing npm audit package locations for {name}"
+            raise ValueError(msg)
+        for node in nodes:
+            if not isinstance(node, str) or not packages.get(node, {}).get("version"):
+                msg = f"Unknown npm audit package location for {name}"
+                raise ValueError(msg)
+            findings.append(
                 {
                     "VulnerabilityID": "npm:" + name,
                     "PkgName": name,
@@ -518,9 +570,18 @@ def audit_findings(source: Path, audits: dict[str, Any]) -> list[dict[str, Any]]
                     "Severity": finding["severity"].upper(),
                     "FixedVersion": str(finding["fixAvailable"]) if finding.get("fixAvailable") else "",
                 }
-                for node in finding.get("nodes", [])
             )
-        results.append({"Target": directory + "/package-lock.json", "Vulnerabilities": findings})
+    return findings
+
+
+def audit_findings(source: Path, audits: dict[str, Any]) -> list[dict[str, Any]]:
+    if not isinstance(audits, dict) or set(audits) != set(NPM_PROJECTS):
+        message = "Missing native dependency audit"
+        raise ValueError(message)
+    results = []
+    for directory, audit in audits.items():
+        packages = json.loads((source / directory / "package-lock.json").read_text())["packages"]
+        results.append({"Target": directory + "/package-lock.json", "Vulnerabilities": audit_packages(audit, packages)})
     return results
 
 

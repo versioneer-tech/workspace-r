@@ -17,8 +17,9 @@ vulnerability reports through the [security policy](SECURITY.md#report-a-vulnera
 ### Setup
 
 Use the Python and uv versions in the [Dockerfile](Dockerfile), plus Git, Make,
-and Docker. For local UI development and candidate scans, use the Node.js and
-npm versions in the Dockerfile. Install rsync for local UI builds.
+and Docker. For direct UI development, use the Node.js and npm
+versions in the Dockerfile. Docker supplies both for tests and native audits.
+Install rsync to copy built assets with `workspace_ui/build_dist.sh`.
 Install dependencies and Git hooks from the repository root.
 
 ```bash
@@ -60,7 +61,8 @@ To change the command users copy for private S3 exports, edit
 
 ### Checks
 
-Install the pinned tools and locked dependencies with `make ci-setup`.
+Run `make ci-setup` to install uv, Trivy, Gitleaks, and crane in `build/tools/`
+and sync the locked Python dependencies.
 Select checks from the repository root.
 
 ```bash
@@ -128,8 +130,7 @@ Use a clean worktree for a publishable candidate. Add
 
 ## Candidate and publication
 
-1. Prepare release notes with changes, security fixes, known issues, and
-   deployment requirements. Merge with signed commits and wait for the
+1. Update [CHANGELOG.md](CHANGELOG.md). Merge signed commits and wait for the
    selected checks to pass.
 2. From a clean checkout, create and push an unsigned tag with Git:
    `git -c tag.gpgSign=false tag <version> <commit>`. Use `1.2.3` or
@@ -141,8 +142,12 @@ Use a clean worktree for a publishable candidate. Add
 The [release workflow](.github/workflows/tag.yaml) checks that the commit is
 on the protected default branch. Full CI for that commit can come from a push
 or manual run on the default branch, or from an earlier release attempt.
-The workflow waits for active CI and calls full CI if there are no qualifying
-results and no failed checks. CI checks the branch protection flag and ancestry.
+A successful PR alone does not qualify. The workflow waits up to 90 minutes
+for active CI. If no full run exists and only documentation checks passed
+or no checks ran, the workflow calls full CI at the tag. A failed, cancelled,
+or incomplete run without a qualifying success blocks automatic fallback.
+The workflow checks the branch protection flag and commit ancestry again
+before publication.
 Maintainers verify signatures and effective branch rules separately.
 
 The workflow builds, smoke-tests, and scans the versioned candidate. The
@@ -151,12 +156,22 @@ them, and publishes the saved image under `v<version>`. It checks the registry
 digest. Release assets include source, SBOMs, and scan records. The workflow
 publishes versioned documentation after the release assets.
 
-Releases publish one at a time. Only a stable release at least as recent as
-the current stable release can advance `latest`. After a partial publication,
-retain the draft and retry publication with the same tag and saved artifacts.
-The retry checks existing draft assets before uploading missing ones.
-Retry a failed documentation job after artifact publication. Check
-`required_publication` for the overall result.
+Releases publish one at a time. GitHub generates release notes from the
+changes since the preceding release. Only a stable release at least as recent
+as all published stable versions in GitHub, the registry, and the documentation
+can advance `latest`. Check `required_publication` for the overall result.
+
+### Retry publication
+
+If publication or documentation fails, keep the draft, tag, and image.
+Choose **Re-run failed jobs** in the same Actions run. Re-running all jobs
+builds a different candidate and changes the artifact IDs.
+
+Check the candidate and report IDs in `publication.json` and the asset hashes
+in `release-checksums.txt`. A retry checks the tag, saved scan policy, and
+existing assets before resuming uploads. If the original pair has expired
+after seven days, the draft lacks its identity, or verification fails, stop
+the retry and prepare a new version. Keep the existing release intact.
 
 GitHub Pages serves `gh-pages` at `workspace-r.versioneer.at`. After publication,
 check DNS, HTTPS, the versioned route, and links to the provider guides. The

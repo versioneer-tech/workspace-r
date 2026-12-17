@@ -29,6 +29,13 @@ Use the endpoint and credentials from the selected ready connection:
 | S3 bucket | Set the endpoint, region, access key, and secret key in your client. |
 | S3 export | Use the published endpoint and virtual bucket. For a private export, use the keys and session token. For a public export, use unsigned requests. See [S3 exports](permissions.md#s3-exports). |
 
+**Copy AWS CLI command** requires the AWS CLI. A bucket command contains
+credentials. Keep it out of shared clipboards, shell history, and logs.
+Public export commands use unsigned requests. Private export commands need
+Python 3 and prompt for the workspace client secret for browser login.
+Use the menu for service-account login or an existing export token.
+Give an agent only the [selected token](workspace-tokens.md#agent-access).
+
 Cluster-local `.svc` hosts need access from the service network. If no external
 endpoint is published, ask the platform operator for the supported network
 path. Keep the platform's TLS settings; do not disable certificate checks.
@@ -90,8 +97,10 @@ Workspace administrators with `ws_admin` can create and remove public and
 private exports. Members with `ws_access` can view exports.
 
 1. Open **Management → Exports** and select **Add export**.
-2. Enter an export name, source bucket, and optional source prefix. The empty
-   prefix selects the whole bucket. Other prefixes must end with `/`.
+2. Enter an export name, source bucket, and optional source prefix. Use
+   3–40 lowercase letters, digits, or hyphens for the name. Start with a
+   letter and end with a letter or digit. The empty prefix selects the
+   whole bucket. Other prefixes must end with `/`.
 3. Optionally enter a **Catalog name**: the name or relative path of the STAC
    GeoParquet file inside the export source, such as `catalog.parquet` or
    `catalogs/imagery.parquet`. The default is empty, which disables the STAC
@@ -103,6 +112,11 @@ Each export is read-only and has a fixed source. The dashboard shows its
 visibility, readiness, browser and STAC links, and available S3 access.
 The provider permits up to 20 exports; see its
 [source and name rules](https://provider-datalab.versioneer.at/1.0.0-rc.6/how-to-guides/s3-exports/#virtual-exports).
+
+To remove an export, select **Remove**, type its name, and confirm with
+**Remove export**. Wait for the provider to remove access. The source
+objects remain. Previously issued download links can still work. Avoid
+reusing the name while old tokens or cached views can remain valid.
 
 ## Stores
 
@@ -161,7 +175,8 @@ Use the running API's `/docs` page for request fields and response schemas.
 [Connection selectors](permissions.md#select-connections) let API clients
 request individual service credentials.
 
-New resource names use 1–30 lowercase letters, digits, or hyphens, and start
+Workspace, store, bucket, and profile names use 1–30 lowercase letters,
+digits, or hyphens, and start
 and end with a letter or digit. Bucket names need at least three characters.
 Binding target names start with a letter and have at most 63 characters.
 

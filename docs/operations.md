@@ -2,6 +2,9 @@
 
 ## Deploy workspace-r
 
+You need a Kubernetes cluster and an OpenID Connect gateway that can route
+traffic to the API.
+
 1. Install [Provider Storage](https://github.com/versioneer-tech/provider-storage)
    for buckets, [Provider Datalab](https://github.com/versioneer-tech/provider-datalab)
    for workspace services, or both. Follow the [provider configuration](#provider-configuration)
@@ -61,11 +64,16 @@ other fields and missing configs are skipped. The provider must support
 
 ### Cluster access
 
+Deploy the API in the namespace that contains the Storage and Datalab
+resources. The API reads the namespace from the mounted ServiceAccount
+namespace file. Without this file it uses `workspace`, even when the
+kubeconfig context selects another namespace.
+
 The API ServiceAccount needs these permissions:
 
 | Resource | Scope | Verbs |
 | --- | --- | --- |
-| Storage and Datalab resources | Managed namespaces | `get`, `list`, `create`, `patch`, `delete` |
+| Storage and Datalab resources | API namespace | `get`, `list`, `create`, `patch`, `delete` |
 | Referenced Secrets | Each published reference's namespace | `get` |
 | EnvironmentConfigs and Compositions in `apiextensions.crossplane.io` | Cluster | `get`, `list` |
 | `objects.kubernetes.m.crossplane.io` | Datalab namespace | `get`, `list` |
@@ -128,10 +136,13 @@ access; source does not prove deployed enforcement.
 
 ## Provider readiness
 
-Use `GET /status` to check API health and which provider features are enabled.
-Check the selected workspace and service for published readiness. If workspace
-creation is missing an option, check the installed API versions, Composition
-references, and [EnvironmentConfig labels](#workspace-environments).
+Use `GET /probe` for a process health check. Through the gateway, use
+`GET /status` to check which providers are enabled in the API configuration.
+An enabled provider can still be missing or unavailable. Use `GET /workspaces`
+with a member account and check the selected workspace and service for
+published readiness. If workspace creation is missing an option, check the
+installed API versions, Composition references, and
+[EnvironmentConfig labels](#workspace-environments).
 
 ## Check access
 

@@ -13,6 +13,16 @@ site/
 **/.env
 **/.env.*
 **/.npmrc
+**/.aws
+**/.docker
+**/.kube
+**/.ssh
+**/.config
+**/.git-credentials
+**/.netrc
+**/.pypirc
+**/*.key
+**/*.kubeconfig
 
 # Node / Quasar
 **/node_modules/

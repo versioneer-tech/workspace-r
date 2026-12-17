@@ -14,7 +14,7 @@ ci-setup:
 check-docs:
 	$(UV) run --locked pre-commit run --all-files
 	$(UV) run --locked mkdocs build --strict
-	python3 -c 'from pathlib import Path; assert all(Path(p).is_file() for p in ("README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md"))'
+	for file in README.md LICENSE SECURITY.md CONTRIBUTING.md CHANGELOG.md; do test -f "$$file" || exit 1; done
 	$(UV) run --locked python -c 'from scripts.security import ROOT, check_external_components; check_external_components(ROOT)'
 	git diff --check
 
@@ -28,7 +28,7 @@ check-runtime:
 candidate:
 	docker build --pull --no-cache-filter runtime-base --build-arg VERSION=$(VERSION) --label org.opencontainers.image.revision=$(SOURCE_COMMIT) -t test-workspace-r:candidate .
 	docker build --pull --no-cache-filter api-base,api-test-deps,api-test --target api-test --build-arg VERSION=$(VERSION) -t test-workspace-r:api-checks .
-	docker build --pull --no-cache-filter ui-deps,ui-source,ui-test --target ui-test -t test-workspace-r:ui-checks .
+	docker build --pull --no-cache-filter ui-deps,ui-install,ui-source,ui-test --target ui-test -t test-workspace-r:ui-checks .
 	$(UV) run --locked python -m scripts.security prepare --candidate $(CANDIDATE_DIR) --version $(VERSION) --commit $(SOURCE_COMMIT) $(CANDIDATE_FLAGS)
 
 smoke-candidate:

@@ -108,12 +108,13 @@ jobs:
           python3 - <<'PY'
           import json, os
           needs = json.loads(os.environ['RESULTS'])
-          assert set(needs) == {'changes', 'documentation', 'security_checks'}
-          assert needs['changes']['result'] == 'success'
-          assert needs['documentation']['result'] == 'success'
-          selection = needs['changes']['outputs'].get('docs_only')
-          assert selection in {'true', 'false'}
-          docs = selection == 'true'
-          expected = 'skipped' if docs else 'success'
-          assert needs['security_checks']['result'] == expected
+          if set(needs) != {'changes', 'documentation', 'security_checks'}:
+              raise SystemExit('CI job set is incomplete or unexpected')
+          selection = needs['changes'].get('outputs', {}).get('docs_only')
+          if selection not in ('true', 'false'):
+              raise SystemExit('Invalid check selection')
+          for name, job in needs.items():
+              expected = 'skipped' if name == 'security_checks' and selection == 'true' else 'success'
+              if job.get('result') != expected:
+                  raise SystemExit(f'{name}: expected {expected}, got {job.get("result", "missing")}')
           PY

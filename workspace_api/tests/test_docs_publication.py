@@ -20,8 +20,11 @@ from scripts import publish_docs
         ("1.10.0", ["2.0.0-rc.1", "devel"], True),
     ],
 )
-def test_docs_latest_cannot_move_to_an_older_stable_or_prerelease(tag, published, expected):
-    assert publish_docs.advances_latest(tag, [{"version": version} for version in published]) is expected
+def test_docs_latest_cannot_move_to_an_older_stable_or_prerelease(monkeypatch, tag, published, expected):
+    monkeypatch.setattr(publish_docs.release, "releases", lambda _: [])
+    monkeypatch.setattr(publish_docs.release, "registry_value", lambda *_args: None)
+    versions = [{"version": version} for version in published]
+    assert publish_docs.release.may_promote("example/test", tag, versions) is expected
 
 
 @pytest.mark.parametrize("tag, latest", [("1.0.0", False), ("1.1.0-rc.1", False), ("1.1.0", True)])
@@ -34,8 +37,10 @@ def test_docs_publication_updates_default_only_for_latest_stable(monkeypatch, ta
 
     monkeypatch.setattr(publish_docs.subprocess, "run", lambda *args, **_kwargs: subprocess.CompletedProcess(args[0], 2))
     monkeypatch.setattr(publish_docs.security, "run", run)
+    monkeypatch.setattr(publish_docs.release, "releases", lambda _: [])
+    monkeypatch.setattr(publish_docs.release, "registry_value", lambda *_args: None)
     monkeypatch.setattr(publish_docs, "set_domain", lambda: operations.append(["domain"]))
-    publish_docs.publish(tag)
+    publish_docs.publish(tag, "example/test")
     deploy = next(arguments for arguments in operations if "deploy" in arguments)
     assert ("latest" in deploy) is latest
     assert any("set-default" in arguments for arguments in operations) is latest
@@ -45,7 +50,7 @@ def test_docs_publication_updates_default_only_for_latest_stable(monkeypatch, ta
 def test_docs_remote_failure_stops_before_publication(monkeypatch):
     monkeypatch.setattr(publish_docs.subprocess, "run", lambda *args, **_kwargs: subprocess.CompletedProcess(args[0], 128))
     with pytest.raises(subprocess.CalledProcessError):
-        publish_docs.publish("1.0.0")
+        publish_docs.publish("1.0.0", "example/test")
 
 
 @pytest.mark.parametrize("changed", [0, 1])

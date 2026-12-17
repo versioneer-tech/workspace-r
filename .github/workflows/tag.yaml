@@ -141,6 +141,8 @@ jobs:
           path: build/security
           merge-multiple: true
       - run: make security-verify
+      - name: Recheck branch protection and ancestry before publication
+        run: python3 scripts/release-checks.py --repository "$REPOSITORY" --commit "$SOURCE_COMMIT" --check-protection
       - name: Authenticate for publication
         env:
           ACTOR: ${{ github.actor }}
@@ -166,10 +168,12 @@ jobs:
       - name: Publish versioned documentation
         env:
           VERSION: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name 'Versioneer releases'
           git config user.email 'oss@versioneer.at'
-          build/tools/uv run --locked python -m scripts.publish_docs --tag "$VERSION"
+          build/tools/uv run --locked python -m scripts.publish_docs --tag "$VERSION" --repository "$REPOSITORY"
 
   required_publication:
     needs: [select_release_checks, full_tests, verify_release_commit, build_candidate, publish, documentation]

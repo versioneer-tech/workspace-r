@@ -11,6 +11,6 @@ UI_MODE = os.environ.get("UI_MODE", "no")
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "/ui/management")
 AUTH_MODE = os.environ.get("AUTH_MODE", "gateway")
 AUTH_AUDIENCE = os.environ.get("AUTH_AUDIENCE", "workspace-api")
-AUTH_DEBUG = os.environ.get("AUTH_DEBUG", "false")
+AUTH_DEBUG = os.environ.get("AUTH_DEBUG", "false").strip().lower() in {"1", "true", "yes", "on"}
 OAUTH_TIMEOUT_SECONDS = os.environ.get("OAUTH_TIMEOUT_SECONDS", "10")
 STORES = os.environ.get("STORES", "postgres,valkey")

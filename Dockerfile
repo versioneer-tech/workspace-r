@@ -30,7 +30,14 @@ FROM api-base AS api-test-deps
 RUN uv sync --locked --extra prod --no-install-project --no-cache
 
 FROM api-test-deps AS api-test
-COPY . .
+COPY workspace_api/ workspace_api/
+COPY scripts/ scripts/
+COPY .github/workflows/ .github/workflows/
+COPY docs/CNAME docs/CNAME
+COPY docs/imgs/ docs/imgs/
+COPY mkdocs.yml ./
+COPY workspace_ui/luigi-shell/ workspace_ui/luigi-shell/
+COPY workspace_ui/management/package-lock.json workspace_ui/management/
 ARG VERSION
 RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_WORKSPACE_R="$VERSION" \
     uv sync --locked --extra prod --no-editable --no-cache \
@@ -41,11 +48,13 @@ ADD --checksum=sha256:ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52
 RUN apk upgrade --no-cache \
  && npm install --global --ignore-scripts /tmp/npm.tgz \
  && rm /tmp/npm.tgz
+
+FROM ui-deps AS ui-install
 WORKDIR /ui/management
 COPY workspace_ui/management/package.json workspace_ui/management/package-lock.json ./
 RUN npm ci --ignore-scripts
 
-FROM ui-deps AS ui-source
+FROM ui-install AS ui-source
 COPY workspace_ui/management ./
 # Run install scripts after the Quasar configuration is available.
 RUN --network=none npm rebuild

@@ -6,6 +6,7 @@
 import json
 import re
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -50,16 +51,37 @@ def tool_checks(root: Path) -> list[str]:
     return errors + pin_checks(root, hooks)
 
 
+def action_references(value: object) -> Iterator[str]:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key == "uses":
+                yield str(child)
+            else:
+                yield from action_references(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from action_references(child)
+
+
+def action_pin_errors(root: Path) -> list[str]:
+    errors = []
+    for directory in ("workflows", "actions"):
+        for path in sorted((root / ".github" / directory).rglob("*")):
+            if not path.is_file() or path.suffix not in {".yml", ".yaml"}:
+                continue
+            for reference in action_references(yaml.safe_load(path.read_text())):
+                if reference.startswith("./"):
+                    continue
+                if reference.startswith("docker://"):
+                    if not re.fullmatch(r"docker://[^@\s]+@sha256:[0-9a-f]{64}", reference):
+                        errors.append(f"{path.relative_to(root)}: Docker Action needs an image digest.")
+                elif not re.fullmatch(r"[^@\s]+@[0-9a-f]{40}", reference):
+                    errors.append(f"{path.relative_to(root)}: Action needs a full commit pin.")
+    return errors
+
+
 def pin_checks(root: Path, hooks: dict[str, Any]) -> list[str]:
-    errors: list[str] = []
-    for path in (root / ".github").rglob("*"):
-        if path.suffix not in {".yml", ".yaml"}:
-            continue
-        errors.extend(
-            f"{path.relative_to(root)}: Action needs a full commit pin."
-            for reference in re.findall(r"\buses:\s*[\"']?([^\s\"']+)", path.read_text())
-            if not reference.startswith("./") and not re.fullmatch(r"[^@]+@[0-9a-f]{40}", reference)
-        )
+    errors = action_pin_errors(root)
     dockerfile = (root / "Dockerfile").read_text()
     stages = set(re.findall(r"^FROM \S+ AS (\S+)", dockerfile, re.M))
     images = re.findall(r"^FROM (\S+)|^COPY --from=([^\s/]+/\S+)", dockerfile, re.M)

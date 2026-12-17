@@ -23,13 +23,15 @@ disclosure with the reporter.
 
 CI uses the [local check commands](CONTRIBUTING.md#checks). Documentation-only
 changes run file and documentation checks. Full CI also runs tests in Docker
-and checks a saved candidate. Require `required_checks` in branch rules to
-block merges on failed checks.
+and checks a saved candidate. The final job rejects failed, cancelled,
+missing, and unexpectedly skipped jobs. Require `required_checks` in branch
+rules to block merges on failed checks. The workflow checks the protected
+branch flag and ancestry for releases. It does not verify signatures.
 
 | Scan | Coverage |
 | --- | --- |
 | Files | Current source and redacted secret checks. |
-| Dependencies | Trivy scans saved source, including the Python and npm locks. Native npm audits check both npm locks and independently block HIGH and CRITICAL findings. |
+| Dependencies | Trivy scans saved source, including the Python and npm locks. Native audits use the pinned npm tool image for both npm locks and independently block HIGH and CRITICAL findings. |
 | Candidate | Saved runtime and build images, their inventories, and the saved source. |
 
 ### Dependency updates and tool installation
@@ -68,14 +70,17 @@ apply only to unfixed HIGH findings and match the exact advisory, package,
 version, and inventory checksum. Review entries against the current candidate
 and supported releases. Remove entries when these scans no longer need them.
 
-UI build exceptions use the pinned Node base image digest and also require
-matching npm archive and frontend lockfile checksums. These exceptions stop
-applying on their expiry date (UTC).
+The UI build exception covers only the reviewed copy of `tar` bundled with
+npm. It also checks the Node base image digest, npm archive checksum, and
+frontend lockfile checksum. It stops applying on its expiry date (UTC).
+It does not cover the runtime or native npm audits.
 
 ### Daily scans and retention
 
 The [daily workflow](.github/workflows/security-daily.yaml) scans the supported
-published releases from saved artifacts. For a manual scan, enter published tags
+published releases from saved artifacts. It checks the tag commit, publication
+record, checksums, and image digest. It applies the current policy and
+vulnerability data without rebuilding the release. For a manual scan, enter published tags
 separated by commas. Leave the input empty to scan the supported releases.
 Missing release evidence fails the scan. Maintainers assess and follow up on
 failed scans.

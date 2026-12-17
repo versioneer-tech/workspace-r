@@ -8,17 +8,10 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
 
 from scripts import release, security
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def advances_latest(tag: str, versions: list[dict[str, Any]]) -> bool:
-    current = release.version_key(tag)
-    stable = [item["version"] for item in versions if security.VERSION.fullmatch(item["version"]) and "-" not in item["version"]]
-    return "-" not in tag and all(current >= release.version_key(version) for version in stable)
 
 
 def set_domain() -> None:
@@ -37,7 +30,7 @@ def set_domain() -> None:
             security.run(["git", "worktree", "remove", "--force", str(pages)])
 
 
-def publish(tag: str) -> None:
+def publish(tag: str, repository: str) -> None:
     release.version_key(tag)
     remote = subprocess.run(["git", "ls-remote", "--exit-code", "origin", "refs/heads/gh-pages"], check=False, capture_output=True)
     if remote.returncode == 0:
@@ -46,7 +39,7 @@ def publish(tag: str) -> None:
         remote.check_returncode()
     mike = [str(ROOT / "build/tools/uv"), "run", "--locked", "mike"]
     versions = json.loads(security.run([*mike, "list", "--branch", "gh-pages", "--json"], capture_output=True, text=True).stdout)
-    latest = advances_latest(tag, versions)
+    latest = release.may_promote(repository, tag, versions)
     security.run([*mike, "deploy", "--branch", "gh-pages", tag, *(["latest", "--update-aliases"] if latest else [])])
     if latest:
         security.run([*mike, "set-default", "--branch", "gh-pages", "latest"])
@@ -57,4 +50,6 @@ def publish(tag: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
-    publish(parser.parse_args().tag)
+    parser.add_argument("--repository", required=True)
+    args = parser.parse_args()
+    publish(args.tag, args.repository)

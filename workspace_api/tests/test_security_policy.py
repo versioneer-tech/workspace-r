@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import importlib.metadata
-import importlib.util
 import io
 import json
 import subprocess
@@ -14,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from scripts import release, security
+from scripts import security
 
 
 @pytest.mark.parametrize(
@@ -46,118 +45,6 @@ def test_image_smoke_checks_the_installed_package_version(monkeypatch, tmp_path,
     else:
         with pytest.raises(AssertionError, match="does not match"):
             security.smoke(tmp_path)
-
-
-def test_release_scan_selection_uses_versions_and_excludes_drafts():
-    items = [
-        {"tag_name": tag, "draft": False, "prerelease": "-" in tag}
-        for tag in ("1.9.0", "1.10.0", "1.10.0-rc.9", "1.11.0-rc.1", "1.11.0-rc.2", "1.11.0-alpha.1")
-    ]
-    items.append({"tag_name": "2.0.0", "draft": True, "prerelease": False})
-    assert release.select_releases(items, " ") == ["1.10.0", "1.11.0-rc.2"]
-    assert release.select_releases(items, " 1.10.0, 1.9.0,1.10.0 ") == ["1.9.0", "1.10.0"]
-    with pytest.raises(ValueError, match="published release"):
-        release.select_releases(items, "1.9.0,2.0.0")
-    with pytest.raises(ValueError, match="published release"):
-        release.select_releases(items, "missing")
-
-
-def test_release_scan_selection_without_stable_release():
-    items = [{"tag_name": tag, "draft": False, "prerelease": True} for tag in ("1.0.0-rc.2", "1.0.0-rc.10")]
-    assert release.select_releases(items) == ["1.0.0-rc.10"]
-
-
-@pytest.mark.parametrize(
-    "items",
-    [
-        [],
-        [{"tag_name": "1.0.0", "draft": True, "prerelease": False}],
-        [{"tag_name": "1.0.0-alpha.1", "draft": False, "prerelease": True}],
-        [{"tag_name": "unversioned", "draft": False, "prerelease": False}],
-    ],
-)
-def test_empty_default_release_selection_fails(items):
-    with pytest.raises(ValueError, match="No supported published release selected"):
-        release.select_releases(items)
-
-
-@pytest.mark.parametrize("state", ["missing", "draft", "published"])
-def test_release_assets_support_creation_and_retries(monkeypatch, tmp_path, state):
-    asset = tmp_path / "workspace-r.tar"
-    asset.write_bytes(b"checked image")
-    extra = tmp_path / "security-manifest.json"
-    extra.write_text("{}")
-    info = {"isDraft": state != "published", "assets": [] if state == "missing" else [{"name": asset.name}]}
-    if state == "published":
-        info["assets"].append({"name": extra.name})
-    created = False
-    uploaded = []
-
-    def run(arguments, **kwargs: object) -> subprocess.CompletedProcess[str]:
-        nonlocal created
-        command = arguments[2]
-        if command == "view":
-            if state == "missing" and not created:
-                return subprocess.CompletedProcess(arguments, 1, "", "release not found")
-            return subprocess.CompletedProcess(arguments, 0, json.dumps(info), "")
-        if command == "create":
-            assert not created
-            created = True
-        elif command == "download":
-            name = arguments[arguments.index("--pattern") + 1]
-            (Path(arguments[-1]) / name).write_bytes((tmp_path / name).read_bytes())
-        elif command == "upload":
-            uploaded.append(Path(arguments[-1]).name)
-        else:
-            pytest.fail(f"Unexpected release operation: {arguments}")
-        return subprocess.CompletedProcess(arguments, 0)
-
-    monkeypatch.setattr(subprocess, "run", run)
-    assert release.upload_assets("example/workspace-r", "1.0.0-rc.1", [asset, extra]) is (state != "published")
-    assert created is (state == "missing")
-    expected = {"missing": [asset.name, extra.name], "draft": [extra.name], "published": []}
-    assert uploaded == expected[state]
-
-
-@pytest.mark.parametrize(
-    "draft, existing, error",
-    [
-        (True, ["workspace-r.tar"], "differs"),
-        (False, ["checksums.txt", "workspace-r.tar"], "differs"),
-        (False, ["workspace-r.tar"], "missing"),
-        (True, ["unexpected.txt"], "unexpected"),
-        (True, ["workspace-r.tar", "workspace-r.tar"], "duplicate"),
-    ],
-)
-def test_release_asset_checks_finish_before_uploads(monkeypatch, tmp_path, draft, existing, error):
-    asset = tmp_path / "workspace-r.tar"
-    asset.write_bytes(b"checked image")
-    checksums = tmp_path / "checksums.txt"
-    checksums.write_bytes(b"checked sums")
-    info = {"isDraft": draft, "assets": [{"name": name} for name in existing]}
-
-    def run(arguments, **kwargs: object) -> subprocess.CompletedProcess[str]:
-        if arguments[2] == "view":
-            return subprocess.CompletedProcess(arguments, 0, json.dumps(info), "")
-        if arguments[2] == "download":
-            name = arguments[arguments.index("--pattern") + 1]
-            (Path(arguments[-1]) / name).write_bytes(b"different image" if name == asset.name else checksums.read_bytes())
-            return subprocess.CompletedProcess(arguments, 0)
-        pytest.fail(f"Unexpected release operation: {arguments}")
-
-    monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(ValueError, match=error):
-        release.upload_assets("example/workspace-r", "1.0.0-rc.1", [checksums, asset])
-
-
-def test_release_lookup_failure_does_not_create_a_draft(monkeypatch):
-    def run(arguments, **kwargs: object) -> subprocess.CompletedProcess[str]:
-        assert arguments[2] == "view"
-        return subprocess.CompletedProcess(arguments, 1, "", "HTTP 403: Forbidden")
-
-    monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(ValueError, match="Cannot establish whether the release exists"):
-        release.upload_assets("example/workspace-r", "1.0.0-rc.1", [])
 
 
 @pytest.mark.parametrize(
@@ -677,16 +564,6 @@ def test_source_archive_cannot_write_outside_its_destination(tmp_path):
     assert not (tmp_path / "outside").exists()
 
 
-def test_report_archive_is_stable_for_publication_retries(tmp_path):
-    reports = tmp_path / "reports"
-    reports.mkdir()
-    (reports / "scan.json").write_text('{"passed": true}')
-    first, second = tmp_path / "first.tar.gz", tmp_path / "second.tar.gz"
-    release.report_archive(reports, first)
-    release.report_archive(reports, second)
-    assert first.read_bytes() == second.read_bytes()
-
-
 def test_candidate_verification_rejects_changed_bytes_and_missing_scan_inventory(tmp_path, monkeypatch):
     candidate = tmp_path / "candidate"
     candidate.mkdir()
@@ -716,12 +593,6 @@ def test_candidate_verification_rejects_changed_bytes_and_missing_scan_inventory
         security.verify(candidate)
 
 
-def test_dirty_candidate_cannot_be_published(monkeypatch, tmp_path):
-    monkeypatch.setattr(security, "verify", lambda *_args, **_kwargs: {"dirty": True})
-    with pytest.raises(ValueError, match="dirty worktree"):
-        release.publish("example/workspace-r", "1.0.0", "a" * 40, tmp_path, tmp_path, "1", "2")
-
-
 @pytest.mark.parametrize("severity, fixed", [("CRITICAL", ""), ("HIGH", ""), ("HIGH", "2")])
 def test_verification_reapplies_the_current_vulnerability_policy(tmp_path, monkeypatch, exception_policy, severity, fixed, external_source):
     candidate, reports = tmp_path / "candidate", tmp_path / "reports"
@@ -729,7 +600,7 @@ def test_verification_reapplies_the_current_vulnerability_policy(tmp_path, monke
     source = external_source
     security.write_json(source / "workspace_ui/management/package-lock.json", {"packages": {}})
     save_test_source(source, candidate)
-    manifest = {"image_digest": "sha256:" + "b" * 64, "build_images": security.BUILD_IMAGES}
+    manifest = {"commit": "a" * 40, "image_digest": "sha256:" + "b" * 64, "build_images": security.BUILD_IMAGES}
     security.write_json(candidate / "security-manifest.json", manifest)
     identity = {"Target": "runtime", "VulnerabilityID": "CVE-test", "PkgName": "package", "InstalledVersion": "1"}
     exception_policy["exceptions"] = []
@@ -754,35 +625,18 @@ def test_verification_reapplies_the_current_vulnerability_policy(tmp_path, monke
         reports / "scan-summary.json",
         {
             "passed": True,
+            "errors": [],
+            "commit": manifest["commit"],
+            "image_digest": manifest["image_digest"],
+            "scopes": {
+                name: {"passed": True, "blocking": 0} for name in ("runtime", "source", "build-api.tar", "build-ui.tar", "native-audits")
+            },
             "manifest_sha256": security.checksum(candidate / "security-manifest.json"),
             "files": {path.name: security.checksum(path) for path in reports.iterdir()},
         },
     )
     with pytest.raises(ValueError, match="current security policy"):
         security.verify_reports(candidate, reports, manifest)
-
-
-@pytest.mark.parametrize(
-    "paths, expected",
-    [
-        (["README.md", "docs/workspace-tokens.md"], True),
-        (["docs/index.md", "docs/imgs/logo.png"], True),
-        (["mkdocs.yml"], False),
-        (["scripts/check-docs.py"], False),
-        (["docs/fixtures/data.json"], False),
-        ([".github/workflows/pr.yaml"], False),
-        (["workspace_api/views.py"], False),
-        (["docs/script.py"], False),
-        (["uv.lock"], False),
-        ([], False),
-    ],
-)
-def test_check_selection_is_conservative(paths, expected):
-    spec = importlib.util.spec_from_file_location("ci_checks", Path(__file__).parents[2] / "scripts/ci-checks.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    assert module.documentation_only(paths) is expected
 
 
 @pytest.mark.parametrize("fixed", [False, True])
@@ -799,3 +653,10 @@ def test_native_audit_high_blocks_regardless_of_fix_availability(tmp_path, fixed
     assert len(assessment["blocking"]) == 1
     assert len(assessment["unfixed_high"]) == int(not fixed)
     assert not assessment["accepted"]
+
+
+@pytest.mark.parametrize("nodes", [None, [], ["node_modules/absent"]])
+def test_native_audit_rejects_unidentified_packages(nodes):
+    finding = {"severity": "high", "nodes": nodes}
+    with pytest.raises(ValueError, match="npm audit package location"):
+        security.audit_packages({"vulnerabilities": {"example": finding}}, {})

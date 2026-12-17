@@ -22,10 +22,10 @@ release_checks = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release_checks)
 
 
-def run_gate(gate: dict, results: dict) -> subprocess.CompletedProcess[str]:
+def run_gate(gate: dict, results: dict, *, optimize: bool = False) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603 - Execute the checked workflow with synthetic job results.
         ["/bin/sh", "-c", gate["steps"][0]["run"]],
-        env={"PATH": "/usr/local/bin:/usr/bin:/bin", "RESULTS": json.dumps(results)},
+        env={"PATH": "/usr/local/bin:/usr/bin:/bin", "RESULTS": json.dumps(results), "PYTHONOPTIMIZE": str(int(optimize))},
         capture_output=True,
         text=True,
         check=False,
@@ -50,7 +50,8 @@ def test_ci_gate_requires_every_selected_result(selection):
         for state in {"success", "failure", "cancelled", "skipped"} - {results[job]["result"]}:
             changed = deepcopy(results)
             changed[job]["result"] = state
-            assert run_gate(gate, changed).returncode != 0, f"{job}={state} passed"
+            optimized = job == "security_checks" and state == "failure"
+            assert run_gate(gate, changed, optimize=optimized).returncode != 0, f"{job}={state} passed"
     for invalid in ("", "unexpected", True, None):
         changed = deepcopy(results)
         changed["changes"]["outputs"]["docs_only"] = invalid

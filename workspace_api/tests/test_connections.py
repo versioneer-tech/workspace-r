@@ -471,8 +471,10 @@ def test_service_resolution_failures_preserve_other_connections(client, connecti
     assert response.json()["datalab"]["connections"][1]["credentials"] == {"password": "test-value"}
 
 
-def test_html_and_debug_logs_do_not_export_oauth_or_log_bearers(client, proxy_workspace, ui_templates, monkeypatch, caplog):
-    monkeypatch.setattr(config, "AUTH_DEBUG", True)
+@pytest.mark.parametrize("enabled", [False, True])
+def test_html_and_debug_logs_do_not_export_oauth_or_log_bearers(client, proxy_workspace, ui_templates, monkeypatch, caplog, enabled):
+    monkeypatch.setattr(config, "AUTH_DEBUG", enabled)
+    caplog.set_level("DEBUG", logger="workspace_api")
     request_headers = {**proxy_workspace.headers(), "Accept": "text/html"}
     response = client.get("/workspaces/ws-alice?resolve_connections=*", headers=request_headers)
     assert response.status_code == 200
@@ -480,6 +482,7 @@ def test_html_and_debug_logs_do_not_export_oauth_or_log_bearers(client, proxy_wo
     data = json.loads(base64.b64decode(encoded[1]))
     assert "credentials" not in data["datalab"]["oauth2"][0]
     token = request_headers["Authorization"].removeprefix("Bearer ")
+    assert ("Authenticated user=" in caplog.text) is enabled
     assert token not in caplog.text
     assert token not in client.get("/debug", headers=request_headers).text
 

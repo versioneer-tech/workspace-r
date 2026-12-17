@@ -4,8 +4,10 @@
 """Publish checked candidates and select published releases for scans."""
 
 import argparse
+import base64
 import gzip
 import json
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -53,22 +55,54 @@ def select_releases(items: list[dict[str, Any]], tags: str = "") -> list[str]:
     return selected
 
 
+def verify_tag(repository: str, tag: str, commit: str) -> None:
+    target = api(f"repos/{repository}/git/ref/tags/{tag}")["object"]
+    while target["type"] == "tag":
+        target = api(f"repos/{repository}/git/tags/{target['sha']}")["object"]
+    if target["type"] != "commit" or target["sha"] != commit or not re.fullmatch(r"[a-f0-9]{40}", commit):
+        msg = "Release tag does not match the candidate commit"
+        raise ValueError(msg)
+
+
 def download(repository: str, tag: str, candidate: Path) -> None:
     version_key(tag)
     info = api(f"repos/{repository}/releases/tags/{tag}")
-    if info["draft"]:
-        message = "Cannot scan a draft release"
-        raise ValueError(message)
+    if info["draft"] or info["tag_name"] != tag:
+        msg = "Expected the requested published release"
+        raise ValueError(msg)
     candidate.mkdir(parents=True, exist_ok=False)
-    for name in ("security-manifest.json", "workspace-r.tar", "source.tar.gz", *security.BUILD_IMAGES):
+    for name in (
+        "security-manifest.json",
+        "publication.json",
+        "release-checksums.txt",
+        "workspace-r.tar",
+        "source.tar.gz",
+        *security.BUILD_IMAGES,
+    ):
         security.run(["gh", "release", "download", tag, "--repo", repository, "--pattern", name, "--dir", candidate])
-    manifest = security.verify(candidate, version=tag)
+    checksums = {}
+    for line in (candidate / "release-checksums.txt").read_text().splitlines():
+        digest, name = line.split()
+        if name in checksums or not security.SHA256.fullmatch(digest):
+            msg = "Invalid release checksums"
+            raise ValueError(msg)
+        checksums[name] = digest
+    for path in candidate.iterdir():
+        if path.name != "release-checksums.txt" and checksums.get(path.name) != security.checksum(path):
+            msg = f"Published checksum does not match: {path.name}"
+            raise ValueError(msg)
+    publication = json.loads((candidate / "publication.json").read_text())
+    verify_tag(repository, tag, publication["commit"])
+    manifest = security.verify(candidate, version=tag, commit=publication["commit"])
+    if manifest.get("dirty") is not False or manifest["image_digest"] != publication["image_digest"]:
+        msg = "Published candidate must be clean and match the publication record"
+        raise ValueError(msg)
     digest = security.run(
         [security.tool("crane"), "digest", f"ghcr.io/{repository.lower()}@{manifest['image_digest']}"], capture_output=True, text=True
     ).stdout.strip()
     if digest != manifest["image_digest"]:
-        message = "Published image digest does not match"
-        raise ValueError(message)
+        msg = "Published image digest does not match"
+        raise ValueError(msg)
 
 
 def report_archive(reports: Path, target: Path) -> None:
@@ -90,7 +124,7 @@ def upload_assets(repository: str, tag: str, assets: list[Path]) -> bool:
     view = ["gh", "release", "view", tag, "--repo", repository, "--json", "isDraft,assets"]
     result = subprocess.run(view, capture_output=True, text=True, check=False)
     if result.returncode:
-        if "release not found" not in result.stderr.lower() and "HTTP 404" not in result.stderr:
+        if "release not found" not in result.stderr.lower():
             message = "Cannot establish whether the release exists"
             raise ValueError(message)
         security.run(["gh", "release", "create", tag, "--repo", repository, "--verify-tag", "--draft", "--generate-notes"])
@@ -98,12 +132,21 @@ def upload_assets(repository: str, tag: str, assets: list[Path]) -> bool:
     # The REST tag endpoint returns published releases only.
     info = json.loads(result.stdout)
     draft = info["isDraft"]
+    check_and_upload(repository, tag, assets, info)
+    return bool(draft)
+
+
+def check_and_upload(repository: str, tag: str, assets: list[Path], info: dict[str, Any]) -> None:
+    draft = info["isDraft"]
     existing = [asset["name"] for asset in info["assets"]]
     existing_names = set(existing)
     expected_names = {path.name for path in assets}
     if len(existing_names) != len(existing) or existing_names - expected_names:
         message = "Release has unexpected or duplicate assets"
         raise ValueError(message)
+    if existing_names and "publication.json" not in existing_names:
+        msg = "Existing assets have no saved candidate/report identity"
+        raise ValueError(msg)
     if not draft and existing_names != expected_names:
         message = "Published release is missing a checked asset"
         raise ValueError(message)
@@ -119,48 +162,97 @@ def upload_assets(repository: str, tag: str, assets: list[Path]) -> bool:
         for path in assets:
             if path.name not in existing_names:
                 security.run(["gh", "release", "upload", tag, "--repo", repository, path])
-    return draft
+
+
+def registry_value(command: str, reference: str) -> str | None:
+    result = subprocess.run([security.tool("crane"), command, reference], capture_output=True, text=True, check=False)
+    if result.returncode == 0:
+        return result.stdout.strip()
+    if any(word in result.stderr for word in ("MANIFEST_UNKNOWN", "NAME_UNKNOWN")):
+        return None
+    msg = f"Cannot establish whether the release image exists: {reference}"
+    raise ValueError(msg)
+
+
+def may_promote(repository: str, tag: str, docs: list[dict[str, Any]] | None = None) -> bool:
+    if "-" in tag:
+        return False
+    if docs is None:
+        content = api(f"repos/{repository}/contents/versions.json?ref=gh-pages")
+        docs = json.loads(base64.b64decode(content["content"]))
+    stable = [item["tag_name"] for item in releases(repository) if not item["prerelease"]]
+    stable.extend(item["version"] for item in docs)
+    versions = [version_key(name) for name in stable if security.VERSION.fullmatch(name) and "-" not in name]
+    image = registry_value("config", f"ghcr.io/{repository.lower()}:latest")
+    if image is not None:
+        label = json.loads(image)["config"]["Labels"]["version"]
+        if "-" in label:
+            msg = "Expected a stable version on the latest image"
+            raise ValueError(msg)
+        versions.append(version_key(label))
+    # Equality lets a retry finish after only some destinations advanced.
+    return all(version_key(tag) >= version for version in versions)
+
+
+def release_assets(
+    candidate: Path, reports: Path, directory: Path, manifest: dict[str, Any], candidate_id: str, reports_id: str
+) -> list[Path]:
+    publication = directory / "publication.json"
+    security.write_json(
+        publication,
+        {
+            "candidate_artifact_id": candidate_id,
+            "reports_artifact_id": reports_id,
+            "commit": manifest["commit"],
+            "image_digest": manifest["image_digest"],
+            "candidate_manifest_sha256": security.checksum(candidate / "security-manifest.json"),
+            "scan_summary_sha256": security.checksum(reports / "scan-summary.json"),
+        },
+    )
+    archive = directory / "scan-records.tar.gz"
+    report_archive(reports, archive)
+    # Bind even a partial draft to the original pair before uploading large assets.
+    assets = [publication, candidate / "security-manifest.json", archive]
+    assets.extend(candidate / name for name in sorted(manifest["files"]))
+    assets.extend(reports / f"{name}.cdx.json" for name in security.scan_scopes(manifest))
+    checksums = directory / "release-checksums.txt"
+    checksums.write_text("".join(f"{security.checksum(path)}  {path.name}\n" for path in assets))
+    return [*assets, checksums]
+
+
+def check_image(reference: str, digest: str) -> bool:
+    existing = registry_value("digest", reference)
+    if existing is not None and existing != digest:
+        msg = "Existing release image has another digest"
+        raise ValueError(msg)
+    return existing is not None
 
 
 def publish(repository: str, tag: str, commit: str, candidate: Path, reports: Path, candidate_id: str, reports_id: str) -> None:
     version_key(tag)
+    if not all(re.fullmatch(r"[1-9][0-9]*", value) for value in (candidate_id, reports_id)) or candidate_id == reports_id:
+        msg = "Distinct saved candidate and report artifact IDs are required"
+        raise ValueError(msg)
     manifest = security.verify(candidate, reports, version=tag, commit=commit)
-    if manifest["dirty"]:
-        message = "Cannot publish a candidate from a dirty worktree"
-        raise ValueError(message)
+    if manifest.get("dirty") is not False:
+        msg = "Cannot publish a candidate from a dirty worktree"
+        raise ValueError(msg)
+    verify_tag(repository, tag, commit)
     image = f"ghcr.io/{repository.lower()}"
     reference = image + ":v" + tag
-    existing = subprocess.run([security.tool("crane"), "digest", reference], capture_output=True, text=True, check=False)
-    if existing.returncode == 0 and existing.stdout.strip() != manifest["image_digest"]:
-        message = "Existing release image has another digest"
-        raise ValueError(message)
-    if existing.returncode:
-        if not any(word in existing.stderr for word in ("MANIFEST_UNKNOWN", "NAME_UNKNOWN")):
-            message = "Cannot establish whether the release image exists"
-            raise ValueError(message)
+    digest = manifest["image_digest"]
+    check_image(reference, digest)
+    with tempfile.TemporaryDirectory(prefix="workspace-r-assets-") as directory:
+        assets = release_assets(candidate, reports, Path(directory), manifest, candidate_id, reports_id)
+        draft = upload_assets(repository, tag, assets)
+    verify_tag(repository, tag, commit)
+    if not check_image(reference, digest):
         security.run([security.tool("crane"), "push", candidate / "workspace-r.tar", reference])
-    actual = security.run([security.tool("crane"), "digest", reference], capture_output=True, text=True).stdout.strip()
-    if actual != manifest["image_digest"]:
-        message = "Registry did not preserve the checked image digest"
-        raise ValueError(message)
-    security.write_json(
-        candidate / "publication.json",
-        {"candidate_artifact_id": candidate_id, "reports_artifact_id": reports_id, "commit": commit, "image_digest": actual},
-    )
-    report_archive(reports, candidate / "scan-records.tar.gz")
-    for path in reports.glob("*.cdx.json"):
-        (candidate / path.name).write_bytes(path.read_bytes())
-    assets = sorted(path for path in candidate.iterdir() if path.is_file() and path.name != "release-checksums.txt")
-    checksums = candidate / "release-checksums.txt"
-    checksums.write_text("".join(f"{security.checksum(path)}  {path.name}\n" for path in assets))
-    assets.append(checksums)
-    draft = upload_assets(repository, tag, assets)
-    stable = [
-        item["tag_name"]
-        for item in releases(repository)
-        if not item["prerelease"] and security.VERSION.fullmatch(item["tag_name"]) and "-" not in item["tag_name"]
-    ]
-    latest = "-" not in tag and (not stable or version_key(tag) >= max(map(version_key, stable)))
+    if not check_image(reference, digest):
+        msg = "Registry did not preserve the checked image digest"
+        raise ValueError(msg)
+    latest = may_promote(repository, tag)
+    verify_tag(repository, tag, commit)
     if draft:
         security.run(
             [
@@ -176,7 +268,7 @@ def publish(repository: str, tag: str, commit: str, candidate: Path, reports: Pa
             ]
         )
     if latest:
-        security.run([security.tool("crane"), "tag", image + "@" + actual, "latest"])
+        security.run([security.tool("crane"), "tag", image + "@" + digest, "latest"])
 
 
 def main() -> None:
@@ -200,6 +292,8 @@ def main() -> None:
             security.write_json(args.reports / "scan-summary.json", {"passed": False, "errors": [str(error)]})
             raise
     else:
+        if not args.tag or not args.commit:
+            parser.error("publish requires --tag and --commit")
         publish(args.repository, args.tag, args.commit, args.candidate, args.reports, args.candidate_id, args.reports_id)
 
 

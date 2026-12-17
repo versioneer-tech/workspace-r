@@ -90,3 +90,12 @@ def test_pin_discovery_covers_nested_workflows_and_composite_actions(tmp_path, p
     assert check_style.pin_checks(tmp_path, {"repos": []}) == []
     action.write_text(action.read_text().replace("a" * 40, "v7"))
     assert check_style.pin_checks(tmp_path, {"repos": []}) == [f"{path}: Action needs a full commit pin."]
+
+
+def test_action_pins_follow_yaml_values_and_docker_digests(tmp_path):
+    action = tmp_path / ".github/actions/test/action.yml"
+    action.parent.mkdir(parents=True)
+    action.write_text('# uses: example/comment@main\nsteps:\n  - "uses": example/action@main\n  - uses: docker://example:latest\n')
+    assert len(check_style.action_pin_errors(tmp_path)) == 2
+    action.write_text('steps:\n  - "uses": example/action@' + "a" * 40 + "\n  - uses: docker://example@sha256:" + "b" * 64 + "\n")
+    assert not check_style.action_pin_errors(tmp_path)
