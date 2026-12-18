@@ -32,7 +32,8 @@ app.add_route("/metrics", handle_metrics)
 def get_dist_dir() -> Path | None:
     configured = os.getenv("UI_DIST_DIR")
     dist_dir = Path(configured) if configured else Path(__file__).resolve().parents[1] / "workspace_ui" / "dist"
-    return dist_dir if (dist_dir / "ui.html").is_file() and (dist_dir / "management" / "index.html").is_file() else None
+    entries = ("landing.html", "ui.html", "management/index.html")
+    return dist_dir if all((dist_dir / entry).is_file() for entry in entries) else None
 
 
 if config.UI_MODE == "ui":
@@ -104,7 +105,8 @@ def _token_has_audience(payload: dict[str, Any], expected_audience: str) -> bool
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
-    ignored_paths = ["/probe", "/metrics", "/docs", "/ui", "/openapi.json"]
+    path = request.scope["path"].removeprefix(request.scope.get("root_path", "").rstrip("/"))
+    ignored_paths = ("/probe", "/metrics", "/docs", "/ui", "/openapi.json")
 
     if config.AUTH_MODE == "no":
         request.state.user = {
@@ -114,12 +116,12 @@ async def auth_middleware(request: Request, call_next: Callable[[Request], Await
                 "*": set(ROLE_TO_PERMISSIONS["ws_admin"]) - {UserPermission.VIEW_OAUTH2_CREDENTIALS},
             },
         }
-        return await call_next(request)
-
-    # The gateway verifies token signatures, issuer, and expiry.
-    if config.AUTH_MODE == "gateway" and not any(request.url.path.startswith(p) for p in ignored_paths):
+    elif config.AUTH_MODE == "gateway" and not path.startswith(ignored_paths):
+        # The gateway verifies token signatures, issuer, and expiry.
         auth_header = request.headers.get("Authorization")
         if not auth_header:
+            if config.UI_MODE == "ui" and request.method == "GET" and path == "/":
+                return await call_next(request)
             return JSONResponse(status_code=401, content={"detail": "Missing Authorization header"})
 
         parts = auth_header.split()

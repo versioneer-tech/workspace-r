@@ -16,9 +16,7 @@
               {{ rule.mode }} {{ rule.target }} {{ rule.min_age ? 'after ' + rule.min_age : 'at ' + rule.at }}
             </q-badge>
           </div>
-          <div v-if="canReadCredentials" class="s3-actions">
-            <S3CommandButton :options="commandOptions(bucket.name)" />
-          </div>
+          <S3CommandButton v-if="canReadCredentials" :options="commandOptions(bucket.name)" />
         </q-item-section>
       </q-item>
     </q-list>

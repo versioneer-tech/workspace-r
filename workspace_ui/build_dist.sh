@@ -16,6 +16,7 @@ trap 'rm -rf "$stage_dir"' EXIT
 echo "Build the UI with the release toolchain ..."
 docker build --pull "$@" --target ui-dist \
   --output "type=local,dest=$stage_dir" "$ROOT/.."
+test -f "$stage_dir/landing.html"
 test -f "$stage_dir/ui.html"
 test -f "$stage_dir/management/index.html"
 

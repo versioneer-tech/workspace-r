@@ -185,6 +185,22 @@ def test_changed_build_inputs_require_another_acceptance(exception_policy, key, 
     assert len(assessment["blocking"]) == 1
 
 
+def test_ui_build_acceptances_can_cover_separately_reviewed_lockfiles(exception_policy, tar_report):
+    original = exception_policy["exceptions"][0]
+    updated = {**original, "lockfile_sha256": "d" * 64, "expires_on": "2026-12-10"}
+    exception_policy["exceptions"].append(updated)
+    exceptions = security.parse_vulnerability_exceptions(json.dumps(exception_policy))
+
+    for entry in (original, updated):
+        assessment = security.assess(tar_report, UI_BUILD_SCOPE, exceptions, date(2026, 12, 8), build_inputs=entry)
+        (finding,) = assessment["accepted"]
+        assert finding["exception"] == entry
+        assert not assessment["blocking"]
+
+    assessment = security.assess(tar_report, UI_BUILD_SCOPE, exceptions, date(2026, 12, 9), build_inputs=original)
+    assert len(assessment["blocking"]) == 1
+
+
 @pytest.mark.parametrize(
     "change",
     [

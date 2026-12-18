@@ -4,6 +4,7 @@
 import base64
 import json
 from http import HTTPStatus
+from importlib.metadata import version
 from types import SimpleNamespace
 from unittest import mock
 
@@ -34,6 +35,27 @@ def _dev_token(
 
     payload = enc(claims)
     return f"{header}.{payload}."
+
+
+def test_public_landing_page_links_to_protected_workspaces(client, ui_templates):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert version("workspace-r") in response.text
+    assert 'href="workspaces"' in response.text
+    assert client.get("/workspaces", headers={"Accept": "text/html"}).status_code == 401
+
+
+def test_authenticated_root_shows_landing_page(client, ui_templates):
+    response = client.get("/", headers={"Authorization": f"Bearer {_dev_token()}"}, follow_redirects=False)
+    assert response.status_code == 200
+    assert 'href="workspaces"' in response.text
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_api_only_root_still_requires_authentication(client, monkeypatch):
+    monkeypatch.setattr(views.config, "UI_MODE", "no")
+    assert client.get("/").status_code == 401
 
 
 def test_get_workspace_rejects_invalid_names(client: TestClient) -> None:
@@ -109,6 +131,18 @@ def test_list_workspaces_html_uses_current_provider_metadata(client, monkeypatch
     assert response.status_code == 200
     assert _overview_data(response.text)["workspaces"] == [{"name": "ws-alice", "url": "http://testserver/workspaces/ws-alice"}]
     assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("auth_mode, expected_url", [("gateway", "/oauth2/sign_out?rd=%2F"), ("no", "")])
+def test_workspace_menu_uses_gateway_logout_only_in_gateway_mode(client, monkeypatch, ui_templates, auth_mode, expected_url):
+    monkeypatch.setattr(views.config, "AUTH_MODE", auth_mode)
+    monkeypatch.setattr(views.config, "GATEWAY_LOGOUT_URL", "/oauth2/sign_out?rd=%2F")
+    monkeypatch.setattr(views, "_res_optional", lambda *_args: None)
+
+    response = client.get("/workspaces", headers={"Authorization": f"Bearer {_dev_token()}", "Accept": "text/html"})
+
+    assert response.status_code == 200
+    assert f'const logoutUrl = "{expected_url}";' in response.text
 
 
 @pytest.mark.parametrize(

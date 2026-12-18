@@ -52,8 +52,7 @@
         :stores="ws.datalab.stores" :connections="connections"
         :workspace-name="ws.name" :can-read-credentials="canSeeConnections"
       />
-      <ExportsCard v-if="canSeeExports && ws.datalab?.exports?.length"
-        :exports="ws.datalab.exports" :workspace-name="ws.name" :oauth2="ws.datalab.oauth2 ?? []" />
+      <ExportsCard v-if="ws.datalab?.available && ws.datalab.exports?.length" :exports="ws.datalab.exports" />
       <q-card v-if="canSeeConnections && virtualClusters.length" class="q-mb-md">
         <q-card-section class="row items-center q-py-sm">
           <div class="text-subtitle1">Virtual clusters</div>
@@ -89,7 +88,7 @@
             <template #header>
               <q-item-section>
                 <q-item-label>{{ client.name }}</q-item-label>
-                <q-item-label caption>{{ client.issuer_url }}</q-item-label>
+                <q-item-label class="text-caption oauth2-issuer">{{ client.issuer_url }}</q-item-label>
               </q-item-section>
             </template>
             <template v-if="userStore.canViewOAuth2Credentials">
@@ -129,7 +128,6 @@ const userStore = useUserStore()
 const canSeeMembers = computed(() => userStore.canViewMembers && !!ws.value?.datalab?.available)
 const canSeeBuckets = computed(() => userStore.canViewBuckets && !!ws.value?.storage?.available)
 const canSeeStores = computed(() => userStore.canViewStores && !!ws.value?.datalab?.available)
-const canSeeExports = computed(() => userStore.hasPermission('VIEW_EXPORTS') && !!ws.value?.datalab?.available)
 const canSeeConnections = computed(() => userStore.canViewConnectionCredentials && !!ws.value?.datalab?.available)
 const connections = computed(() => ws.value?.datalab?.connections ?? [])
 const bucketConnections = computed(() => connections.value.filter(connection => connection.type === 's3' && connection.name === 'primary'))
@@ -163,6 +161,10 @@ const { loading } = useLuigiContext({
 </script>
 
 <style scoped>
+.oauth2-issuer {
+  overflow-wrap: anywhere;
+}
+
 .entity-line {
   display: flex;
   flex-wrap: wrap;

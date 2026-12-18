@@ -386,6 +386,8 @@ def test_s3_export_stale_or_invalid_status_does_not_return_credentials(client, p
     assert response.status_code == 200
     entries = [entry for entry in response.json()["datalab"]["connections"] if entry["type"] == "s3-export"]
     assert all("credentials" not in entry for entry in entries)
+    if change in {"removed", "visibility"}:
+        assert response.json()["datalab"]["exports"] == []
     if entries:
         assert entries[-1]["resolution_error"] == "s3_proxy_unavailable"
     proxy_workspace.read_secret.assert_not_called()
@@ -482,6 +484,7 @@ def test_html_and_debug_logs_do_not_export_oauth_or_log_bearers(client, proxy_wo
     data = json.loads(base64.b64decode(encoded[1]))
     assert "credentials" not in data["datalab"]["oauth2"][0]
     token = request_headers["Authorization"].removeprefix("Bearer ")
+    assert token not in json.dumps(data)
     assert ("Authenticated user=" in caplog.text) is enabled
     assert token not in caplog.text
     assert token not in client.get("/debug", headers=request_headers).text
@@ -561,6 +564,7 @@ def test_export_only_token_resolves_export_without_api_role_or_secret_reads(clie
     assert response.status_code == 200
     data = response.json()
     assert data["user"]["permissions"] == []
+    assert [entry["name"] for entry in data["datalab"]["exports"]] == ["project-a"]
     assert [entry["name"] for entry in data["datalab"]["connections"]] == ["project-a"]
     assert data["datalab"]["connections"][0]["credentials"]["AWS_SESSION_TOKEN"]
     assert "credentials" not in data["storage"]
@@ -573,7 +577,40 @@ def test_export_only_token_cannot_read_another_export(client, proxy_workspace):
     response = client.get("/workspaces/ws-alice?resolve_connections=s3-export:project-a", headers=proxy_workspace.headers())
     assert response.status_code == 200
     assert response.json()["datalab"]["connections"] == []
+    assert response.json()["datalab"]["exports"] == []
     proxy_workspace.read_secret.assert_not_called()
+
+
+def test_export_only_dashboard_shows_granted_export_without_resolving_credentials(client, proxy_workspace, ui_templates, requests_mock):
+    workspace = proxy_workspace
+    workspace.claims["preferred_username"] = "bob"
+    workspace.claims["resource_access"]["ws-alice"]["roles"] = ["s3_project-a"]
+    workspace.datalab.spec["s3"]["exports"]["project-b"] = {"source": {"bucket": "another-bucket"}}
+    workspace.datalab.status["exports"][0]["http"] = {
+        "ready": True,
+        "shareUrl": "https://proxy.example.org/share/project-a/",
+        "catalogUrl": "https://proxy.example.org/api/public/catalog/project-a",
+    }
+    workspace.datalab.status["exports"].append({"name": "project-b", "public": False, "ready": True})
+    request_headers = {**workspace.headers(), "Accept": "text/html"}
+
+    for query in ("", "?resolve_connections=*"):
+        response = client.get(f"/workspaces/ws-alice{query}", headers=request_headers)
+        assert response.status_code == 200
+        encoded = re.search(r"const workspaceData = '([^']+)'", response.text)
+        assert encoded is not None
+        data = json.loads(base64.b64decode(encoded[1]))
+        assert data["user"] == {"name": "bob", "permissions": []}
+        (export,) = data["datalab"]["exports"]
+        assert export["name"] == "project-a" and export["ready"] is True
+        assert export["http"]["share_url"] == "https://proxy.example.org/share/project-a/"
+        assert export["http"]["catalog_url"] == "https://proxy.example.org/api/public/catalog/project-a"
+        assert export["s3"]["signing_id"] == "ws-alice.s3.project-a"
+        assert "source" not in export
+        assert not data["datalab"]["memberships"] and not data["datalab"]["oauth2"]
+        assert all("credentials" not in entry for entry in data["datalab"]["connections"])
+    workspace.read_secret.assert_not_called()
+    assert not requests_mock.called
 
 
 def test_combined_profile_token_resolves_only_selected_vcluster_and_export(client, proxy_workspace):

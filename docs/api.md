@@ -1,34 +1,39 @@
 # API reference
 
-Open `/docs` on your workspace-r installation for endpoints, request fields,
-and response schemas. `/openapi.json` returns the same OpenAPI schema.
-Use the schema from the running version; this site does not contain a separate
-generated copy.
+Open `/docs` on your installation to browse endpoints and try requests.
+Download the OpenAPI schema from `/openapi.json`.
 
-Send an access token as `Authorization: Bearer <access-token>` through the
-platform gateway. It must include the API audience and the required
-[workspace or profile roles](permissions.md). See
-[human and agent access](workspace-tokens.md) to obtain a token.
+Send `Authorization: Bearer <access-token>` and `Accept: application/json`
+through the platform gateway. The [token](workspace-tokens.md) needs the API
+audience and the [roles for the operation](permissions.md).
 
-| Request | Purpose |
-| --- | --- |
-| `GET /status` | API health and enabled provider features. |
-| `GET /workspaces` | List workspaces visible to the caller. |
-| `GET /workspaces/<workspace>` | Published state and selected connections. |
-| `GET /workspaces/<workspace>?view=management&resolve_connections=none` | Requested configuration for management. |
+`GET /status` lists the enabled providers. Use `GET /workspaces` to list
+the workspaces you can access.
 
-Use [connection selectors](permissions.md#select-connections) to request only
-the credentials you need. First request `resolve_connections=none` to find the
-published `type` and `name`, then resolve the selected connection. Check its
-readiness and any `resolution_error`. Use the returned `credentials` where
-required. Public S3 exports use unsigned requests. Make a service request
-to confirm access. Credential responses use `Cache-Control: no-store`.
+## Get a connection
 
-On `401`, check token validity and audience. On `403`, check roles for the
-operation. Check the workspace name on `404`. If credential retrieval fails,
-see [connection errors](permissions.md#connection-errors). For provider or
-service failures, see [operations](operations.md#diagnose-failures).
+Workspace responses can include credentials by default. To find the
+PostgreSQL connection for `ws-alice`, first request metadata only.
 
-The API reads published provider status for dashboard data. Management changes
-update the requested configuration; wait for provider status before assuming
-that a change is ready.
+```text
+GET /workspaces/ws-alice?resolve_connections=none
+```
+
+Find the service in `datalab.connections`. When `ready` is true, use its
+`type` and `name` to request credentials. This example selects `pg0`.
+
+```text
+GET /workspaces/ws-alice?resolve_connections=postgres:pg0
+```
+
+Try a query with the returned `credentials`. If they're missing, check
+[`resolution_error`](permissions.md#connection-errors). Public S3 exports
+use unsigned requests. See [connection selectors](permissions.md#select-connections)
+for other options.
+
+For edits, add `&view=management` to the metadata request to see the
+requested configuration. Check the default view for service readiness.
+
+On `401`, check token validity and audiences. On `403`, check roles.
+On `404`, check the workspace name. If the service itself fails, see
+[troubleshooting](operations.md#diagnose-failures).

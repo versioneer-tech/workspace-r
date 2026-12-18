@@ -1,13 +1,10 @@
 <template>
   <div class="q-pa-md credential-values">
-    <template v-if="credentials.kubeconfig">
-      <div class="row q-gutter-sm q-mb-sm">
-        <q-btn outline no-caps icon="content_copy" label="Copy kubeconfig" @click="copy(credentials.kubeconfig, 'Kubeconfig')" />
-        <q-btn outline no-caps icon="download" label="Download kubeconfig" @click="download" />
-      </div>
+    <template v-if="kubeconfig">
+      <q-btn class="q-mb-sm" outline no-caps icon="download" label="Download kubeconfig" @click="download" />
       <details class="q-mb-md configuration-preview">
         <summary>Show kubeconfig</summary>
-        <pre>{{ credentials.kubeconfig }}</pre>
+        <pre>{{ kubeconfig }}</pre>
       </details>
     </template>
     <q-input
@@ -40,10 +37,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { copyToClipboard, exportFile, useQuasar } from 'quasar'
+import { formatKubeconfig } from '@/services/formatKubeconfig'
 
 const props = defineProps<{ credentials: Record<string, string>; downloadName: string }>()
 const $q = useQuasar()
 const visible = ref<Record<string, boolean>>({})
+const kubeconfig = computed(() => formatKubeconfig(props.credentials.kubeconfig ?? ''))
 const fields = computed(() => Object.entries(props.credentials)
   .filter(([name]) => name !== 'kubeconfig')
   .map(([name, value]) => ({ name, value })))
@@ -62,7 +61,7 @@ async function copy(value: string, name: string) {
 }
 
 function download() {
-  const result = exportFile(props.downloadName, props.credentials.kubeconfig ?? '', 'text/plain;charset=utf-8')
+  const result = exportFile(props.downloadName, kubeconfig.value, 'text/plain;charset=utf-8')
   if (result !== true) $q.notify({ type: 'negative', message: 'Could not download the kubeconfig.' })
 }
 </script>

@@ -1,32 +1,32 @@
 # Copyright 2026, EOX (https://eox.at) and Versioneer (https://versioneer.at)
 # SPDX-License-Identifier: Apache-2.0
 
-# ruff: noqa: INP001, T201
+# ruff: noqa: T201
 
-"""Supply AWS CLI credentials for a private Datalab export."""
+"""Supply AWS CLI credentials for Datalab exports."""
 
 import base64
 import fcntl
-import getpass
 import hashlib
 import json
 import math
 import os
+import re
+import secrets
 import stat
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, TextIO
 
 settings: dict[str, Any] = {}
-warnings.simplefilter("error", getpass.GetPassWarning)
 
 
 class CommandError(Exception):
@@ -95,7 +95,12 @@ def login_terminal() -> Iterator[TextIO]:
 
 
 def device_login(discovery: dict[str, Any], client: dict[str, str], scope: str, terminal: TextIO) -> dict[str, Any]:
-    device = request_json(discovery["device_authorization_endpoint"], {**client, "scope": scope})
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+    device = request_json(
+        discovery["device_authorization_endpoint"],
+        {**client, "scope": scope, "code_challenge": challenge, "code_challenge_method": "S256"},
+    )
     lifetime = float(device["expires_in"])
     interval = float(device.get("interval", 5))
     if not math.isfinite(lifetime) or lifetime <= 0 or not math.isfinite(interval) or interval < 0:
@@ -109,7 +114,12 @@ def device_login(discovery: dict[str, Any], client: dict[str, str], scope: str, 
         try:
             return request_json(
                 discovery["token_endpoint"],
-                {**client, "grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": device["device_code"]},
+                {
+                    **client,
+                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                    "device_code": device["device_code"],
+                    "code_verifier": verifier,
+                },
             )
         except OAuthError as error:
             if error.code == "slow_down":
@@ -121,23 +131,28 @@ def device_login(discovery: dict[str, Any], client: dict[str, str], scope: str, 
     raise CommandError(msg)
 
 
-def token_expiry(token: str) -> float:
+def token_expiry(token: str, workspace: str, export: str, *, shared: bool) -> float:
     # The S3 service verifies the JWT signature. These checks control local use.
     part = token.split(".")[1]
     claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
-    workspace = settings["clientId"]
     roles = claims.get("resource_access", {}).get(workspace, {}).get("roles", [])
+    role = "s3_" + export
     audiences = claims.get("aud", [])
     audiences = [audiences] if isinstance(audiences, str) else audiences
     expires = float(claims["exp"])
     if (
-        set(roles) != {"s3_" + settings["exportName"]}
-        or workspace not in audiences
+        workspace not in audiences
         or claims.get("iss", "").rstrip("/") != settings["issuer"].rstrip("/")
         or not math.isfinite(expires)
         or expires <= time.time()
     ):
-        msg = "The token is expired or does not contain only the selected workspace export role."
+        msg = "The token is expired or has the wrong issuer or workspace audience."
+        raise CommandError(msg)
+    if not isinstance(roles, list) or role not in roles:
+        msg = "The signed-in account does not have the selected export role."
+        raise CommandError(msg)
+    if any(not isinstance(grant, str) or not grant.startswith("s3_") for grant in roles) or (not shared and set(roles) != {role}):
+        msg = "The token contains extra workspace permissions. Request only the required export scopes."
         raise CommandError(msg)
     return expires
 
@@ -211,45 +226,31 @@ def save_cache(directory: int, name: str, value: dict[str, Any]) -> None:
             os.unlink(temporary, dir_fd=directory)
 
 
-def cache_name(*parts: str) -> str:
-    key = [settings["issuer"].rstrip("/"), settings["clientId"], *parts]
+def cache_name(client_id: str, scope: str) -> str:
+    key = [settings["issuer"].rstrip("/"), client_id, scope]
     return hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".json"
 
 
-def client_secret(directory: int, *, use_saved: bool) -> str | None:
-    if filename := os.environ.get("DATALAB_CLIENT_SECRET_FILE"):
-        value = Path(filename).expanduser().read_text().strip()
-        if not value:
-            msg = "The client-secret file is empty."
-            raise CommandError(msg)
-        return value
-    if use_saved:
-        saved = read_cache(directory, "client-" + cache_name()).get("client_secret")
-        if isinstance(saved, str) and saved:
-            return saved
-    return None
-
-
 def store_token(
-    directory: int, name: str, response: dict[str, Any], *, refresh_token: str | None = None, allow_refresh: bool = False
+    directory: int, name: str, response: dict[str, Any], validate: Callable[[str], float], *, allow_refresh: bool
 ) -> tuple[str, float]:
     token = response["access_token"]
     lifetime = float(response["expires_in"])
     if not math.isfinite(lifetime) or lifetime <= 0:
         msg = "The identity provider returned an expired token."
         raise CommandError(msg)
-    expiry = min(token_expiry(token), time.time() + lifetime)
+    expiry = min(validate(token), time.time() + lifetime)
     cached = {"access_token": token, "expires_at": expiry}
-    if allow_refresh:
-        cached["refresh_token"] = response.get("refresh_token") or refresh_token
+    if allow_refresh and isinstance(response.get("refresh_token"), str):
+        cached["refresh_token"] = response["refresh_token"]
     save_cache(directory, name, cached)
     return token, expiry
 
 
-def valid_cached_token(cached: dict[str, Any]) -> tuple[str, float] | None:
+def valid_cached_token(cached: dict[str, Any], validate: Callable[[str], float]) -> tuple[str, float] | None:
     try:
         token = cached["access_token"]
-        expiry = min(token_expiry(token), float(cached["expires_at"]))
+        expiry = min(validate(token), float(cached["expires_at"]))
         if expiry > time.time() + 30:
             return token, expiry
     except (CommandError, ValueError, TypeError, KeyError, IndexError, AttributeError):
@@ -257,84 +258,91 @@ def valid_cached_token(cached: dict[str, Any]) -> tuple[str, float] | None:
     return None
 
 
-def service_token(directory: int, name: str, scope: str) -> tuple[str, float]:
-    secret = client_secret(directory, use_saved=False)
-    if secret is None:
+def service_token(workspace: str, scope: str) -> dict[str, Any]:
+    filename = os.environ.get("DATALAB_CLIENT_SECRET_FILE")
+    if not filename:
         msg = "Set DATALAB_CLIENT_SECRET_FILE to use client-credentials mode."
         raise CommandError(msg)
-    response = request_json(
+    secret = Path(filename).expanduser().read_text(encoding="utf-8").strip()
+    if not secret:
+        msg = "The client-secret file is empty."
+        raise CommandError(msg)
+    return request_json(
         discover()["token_endpoint"],
-        {"client_id": settings["clientId"], "client_secret": secret, "grant_type": "client_credentials", "scope": scope},
+        {"client_id": workspace, "client_secret": secret, "grant_type": "client_credentials", "scope": scope},
     )
-    return store_token(directory, name, response)
 
 
-def device_token(directory: int, name: str, scope: str, refresh_token: str | None) -> tuple[str, float]:
-    with ExitStack() as stack:
-        terminal = None
-        secret = client_secret(directory, use_saved=True)
-        prompted = secret is None
-        if secret is None:
-            terminal = stack.enter_context(login_terminal())
-            secret = getpass.getpass("Workspace client secret: ", stream=terminal)
-            if not secret:
-                msg = "A workspace client secret is required."
-                raise CommandError(msg)
-        client = {"client_id": settings["clientId"], "client_secret": secret}
+def device_token(scope: str, refresh_token: str | None) -> dict[str, Any]:
+    client = {"client_id": settings["clientId"]}
+    if refresh_token:
         discovery = discover()
-        response = None
-        if refresh_token:
-            try:
-                form = {**client, "grant_type": "refresh_token", "refresh_token": refresh_token}
-                response = request_json(discovery["token_endpoint"], form)
-            except OAuthError as error:
-                if error.code != "invalid_grant":
-                    raise
-                refresh_token = None
-        if response is None:
-            if terminal is None:
-                terminal = stack.enter_context(login_terminal())
-            response = device_login(discovery, client, scope, terminal)
-        result = store_token(directory, name, response, refresh_token=refresh_token, allow_refresh=True)
-        if prompted and os.environ.get("DATALAB_S3_STORE_CLIENT_SECRET") == "1":
-            save_cache(directory, "client-" + cache_name(), {"client_secret": secret})
-        return result
+        try:
+            form = {**client, "grant_type": "refresh_token", "refresh_token": refresh_token}
+            response = request_json(discovery["token_endpoint"], form)
+        except OAuthError as error:
+            if error.code != "invalid_grant":
+                raise
+        else:
+            response.setdefault("refresh_token", refresh_token)
+            return response
+        with login_terminal() as terminal:
+            return device_login(discovery, client, scope, terminal)
+    with login_terminal() as terminal:
+        return device_login(discover(), client, scope, terminal)
 
 
-def get_token(mode: str) -> tuple[str, float]:
+def get_token(mode: str, workspace: str, export: str) -> tuple[str, float]:
+    shared = mode == "device"
+    validate = partial(token_expiry, workspace=workspace, export=export, shared=shared)
     if mode == "token":
         filename = os.environ.get("DATALAB_ACCESS_TOKEN_FILE")
         if not filename:
             msg = "Set DATALAB_ACCESS_TOKEN_FILE to a file containing the export token."
             raise CommandError(msg)
-        token = Path(filename).expanduser().read_text().strip()
-        return token, token_expiry(token)
-    scope = "openid " + settings["clientId"] + ":s3_" + settings["exportName"]
-    name = cache_name(scope, mode)
-    with cache_directory(cache_path()) as directory, cache_lock(directory, name):
+        token = Path(filename).expanduser().read_text(encoding="utf-8").strip()
+        return token, validate(token)
+    client_id = settings["clientId"] if shared else workspace
+    scope = "openid s3_exports" if shared else f"openid {workspace}:s3_{export}"
+    name = cache_name(client_id, scope)
+    path = cache_path().absolute()
+    with cache_directory(path) as directory, cache_lock(directory, name):
         cached = read_cache(directory, name)
-        if valid := valid_cached_token(cached):
+        if valid := valid_cached_token(cached, validate):
             return valid
-        if mode == "client-credentials":
-            return service_token(directory, name, scope)
-        return device_token(directory, name, scope, cached.get("refresh_token"))
+        response = device_token(scope, cached.get("refresh_token")) if shared else service_token(workspace, scope)
+        credential = store_token(directory, name, response, validate, allow_refresh=shared)
+    message = f"Saved S3 token cache to {str(path / name)!r}."
+    try:
+        with login_terminal() as terminal:
+            print(message, file=terminal, flush=True)
+    except (CommandError, OSError):
+        with suppress(OSError):
+            print(message, file=sys.stderr)
+    return credential
 
 
 def main() -> None:
     if not settings:
-        msg = "Download the AWS config for an export from the workspace dashboard."
+        msg = "Download the AWS config for exports from the Workspace R profile menu."
         raise CommandError(msg)
     mode = os.environ.get("DATALAB_S3_AUTH_MODE", "device")
     if mode not in {"device", "client-credentials", "token"}:
         msg = "DATALAB_S3_AUTH_MODE must be device, client-credentials, or token."
         raise CommandError(msg)
-    token, expiry = get_token(mode)
+    signing_id = os.environ.get("DATALAB_S3_SIGNING_ID", "")
+    target = re.fullmatch(r"([a-z0-9][a-z0-9-]*)\.s3\.([a-z][a-z0-9-]{1,38}[a-z0-9])", signing_id)
+    if target is None:
+        msg = "Set DATALAB_S3_SIGNING_ID using the AWS CLI command for your export."
+        raise CommandError(msg)
+    workspace, export = target.groups()
+    token, expiry = get_token(mode, workspace, export)
     print(
         json.dumps(
             {
                 "Version": 1,
-                "AccessKeyId": settings["signingId"],
-                "SecretAccessKey": settings["signingId"],
+                "AccessKeyId": signing_id,
+                "SecretAccessKey": signing_id,
                 "SessionToken": token,
                 "Expiration": datetime.fromtimestamp(expiry, timezone.utc).isoformat(),  # noqa: UP017
             }

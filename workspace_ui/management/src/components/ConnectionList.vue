@@ -7,12 +7,15 @@
             <span class="text-weight-medium">{{ connection.name }}</span>
             <q-badge :color="connection.ready ? 'green-9' : 'grey-7'">{{ connection.ready ? 'Ready' : 'Not ready yet' }}</q-badge>
           </div>
-          <div v-if="connection.endpoint" class="connection-endpoint q-px-sm">{{ connection.endpoint }}</div>
+          <div v-if="connection.endpoint && connection.type !== 'vcluster'" class="connection-endpoint q-px-sm">{{ connection.endpoint }}</div>
           <div v-if="connection.region" class="text-caption q-px-sm">Region: {{ connection.region }}</div>
           <div v-if="connection.bucket" class="text-caption q-px-sm">Bucket: {{ connection.bucket }}</div>
           <div v-if="connection.expiration" class="text-caption q-px-sm">Expires: {{ connection.expiration }}</div>
           <CredentialValues v-if="connection.ready && connection.credentials" :credentials="connection.credentials" :download-name="downloadName(connection)" />
           <div v-else class="q-pa-md text-grey-7">{{ unavailableMessage(connection) }}</div>
+          <div v-if="connection.type === 'vcluster' && connection.endpoint" class="connection-endpoint q-px-md q-pb-md">
+            {{ connection.endpoint }}
+          </div>
         </q-item-section>
       </q-item>
       <q-expansion-item v-else dense dense-toggle toggle-aria-label="">
@@ -33,7 +36,7 @@
                 <dd>{{ connection.role }}</dd>
               </div>
             </dl>
-            <div v-if="connection.endpoint" class="connection-endpoint">{{ connection.endpoint }}</div>
+            <div v-if="connection.endpoint && connection.type !== 'vcluster'" class="connection-endpoint">{{ connection.endpoint }}</div>
             <div v-if="connection.region" class="text-caption">Region: {{ connection.region }}</div>
             <div v-if="connection.bucket" class="text-caption">Bucket: {{ connection.bucket }}</div>
             <div v-if="connection.expiration" class="text-caption">Expires: {{ connection.expiration }}</div>
@@ -46,6 +49,9 @@
         :download-name="downloadName(connection)"
       />
       <div v-else class="q-pa-md text-grey-7">{{ unavailableMessage(connection) }}</div>
+      <div v-if="connection.type === 'vcluster' && connection.endpoint" class="connection-endpoint q-px-md q-pb-md">
+        {{ connection.endpoint }}
+      </div>
     </q-expansion-item>
     </template>
   </q-list>

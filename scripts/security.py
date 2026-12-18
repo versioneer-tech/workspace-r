@@ -325,7 +325,7 @@ def exception_identity(entry: dict[str, Any]) -> tuple[str, ...]:
     if any(not SHA256.fullmatch(entry[field]) for field in fields if field.endswith("_sha256")):
         message = "Invalid vulnerability exception checksum"
         raise ValueError(message)
-    return tuple(entry[field] for field in fields) if dependency else ()
+    return tuple(entry[field] for field in fields)
 
 
 def validate_acceptance(entry: dict[str, Any]) -> None:
@@ -431,12 +431,10 @@ def finding_exception(
     item: dict[str, Any],
 ) -> dict[str, Any] | None:
     entry = exceptions.get(key)
-    if entry and "npm_sha256" not in entry:
+    if entry:
         return entry
     if build_inputs and key[0].startswith("build-ui@") and len(key) == 3 and npm_bundled_tar(result, item):
-        ui_entry = exceptions.get((build_inputs["scope"], *key[1:]))
-        if ui_entry and all(ui_entry.get(field) == build_inputs[field] for field in UI_BUILD_FIELDS):
-            return ui_entry
+        return exceptions.get((build_inputs["scope"], *key[1:], *(build_inputs[field] for field in UI_BUILD_FIELDS)))
     return None
 
 

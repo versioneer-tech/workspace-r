@@ -68,7 +68,7 @@ RUN npm test && npm run lint
 FROM ui-source AS ui-builder
 RUN npm run build && test -f dist/index.html
 COPY workspace_ui/luigi-shell /ui/luigi-shell
-RUN test -f /ui/luigi-shell/ui.html
+RUN test -f /ui/luigi-shell/landing.html && test -f /ui/luigi-shell/ui.html
 
 FROM scratch AS ui-dist
 COPY --from=ui-builder /ui/luigi-shell/ /

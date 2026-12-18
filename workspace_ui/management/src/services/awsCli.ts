@@ -1,6 +1,5 @@
 import type { Connection } from '../models/models'
 import configTemplate from './templates/aws-config.ini?raw'
-import privateExportTemplate from './templates/private_export.py?raw'
 
 export interface S3CommandOptions {
   endpoint: string
@@ -11,9 +10,6 @@ export interface S3CommandOptions {
   secretAccessKey?: string | undefined
   sessionToken?: string | undefined
   signingId?: string | undefined
-  issuer?: string | undefined
-  clientId?: string | undefined
-  exportName?: string | undefined
 }
 
 export function bucketCommandOptions(bucket: string, connections: readonly Connection[]): S3CommandOptions | undefined {
@@ -43,11 +39,18 @@ function httpsUrl(value: string): void {
 export function awsCliCommand(settings: S3CommandOptions): string {
   if (!settings.endpoint || !settings.bucket) throw new Error('S3 endpoint and bucket are required.')
   httpsUrl(settings.endpoint)
-  if (settings.mode === 'private') throw new Error('Download the AWS config for a private export.')
   const command = ['aws', 's3', 'ls', shellQuote(`s3://${settings.bucket}/`), '--endpoint-url', shellQuote(settings.endpoint)]
   if (settings.mode === 'public') return [...command, '--no-sign-request'].join(' ')
-  if (!settings.accessKeyId || !settings.secretAccessKey) throw new Error('S3 bucket credentials are not available.')
   if (settings.region) command.push('--region', shellQuote(settings.region))
+  if (settings.mode === 'private') {
+    if (!settings.signingId) throw new Error('The export signing ID is not available.')
+    return [
+      'AWS_CONFIG_FILE=./datalab-exports.config', 'AWS_SHARED_CREDENTIALS_FILE=/dev/null',
+      `DATALAB_S3_SIGNING_ID=${shellQuote(settings.signingId)}`,
+      ...command, '--profile', 'datalab-exports',
+    ].join(' ')
+  }
+  if (!settings.accessKeyId || !settings.secretAccessKey) throw new Error('S3 bucket credentials are not available.')
   return [
     `AWS_ACCESS_KEY_ID=${shellQuote(settings.accessKeyId)}`,
     `AWS_SECRET_ACCESS_KEY=${shellQuote(settings.secretAccessKey)}`,
@@ -63,35 +66,16 @@ function configLine(key: string, value: string): string {
   return `${key} = ${value}`
 }
 
-function credentialProcess(settings: S3CommandOptions): string {
-  const { issuer, clientId, exportName, signingId } = settings
-  if (!issuer || !clientId || !exportName || !signingId) {
-    throw new Error('Private export login metadata is not available.')
-  }
-  httpsUrl(issuer)
-  const script = privateExportTemplate.replace(
-    'settings: dict[str, Any] = {}',
-    () => `settings: dict[str, Any] = json.loads(${JSON.stringify(JSON.stringify({ issuer, clientId, exportName, signingId }))})`,
-  )
-  // Keep the Python source and provider metadata in a single quoted argument.
-  const encoded = btoa(Array.from(new TextEncoder().encode(script), byte => String.fromCharCode(byte)).join(''))
-  return `credential_process = python3 -I -c "import base64; exec(base64.b64decode('${encoded}'))"`
-}
-
 export function awsConfigDownload(settings: S3CommandOptions): { filename: string; data: string; mimeType: string } {
   if (!settings.endpoint || !settings.bucket) throw new Error('S3 endpoint and bucket are required.')
   httpsUrl(settings.endpoint)
+  if (settings.mode !== 'bucket' || !settings.accessKeyId || !settings.secretAccessKey) {
+    throw new Error('S3 bucket credentials are not available.')
+  }
   const filename = settings.bucket.replace(/[^a-zA-Z0-9._-]/g, '-') + '-aws'
   const profileSettings = settings.region ? [configLine('region', settings.region)] : []
-  if (settings.mode === 'bucket') {
-    if (!settings.accessKeyId || !settings.secretAccessKey) throw new Error('S3 bucket credentials are not available.')
-    profileSettings.push(configLine('aws_access_key_id', settings.accessKeyId), configLine('aws_secret_access_key', settings.secretAccessKey))
-    if (settings.sessionToken) profileSettings.push(configLine('aws_session_token', settings.sessionToken))
-  } else if (settings.mode === 'public') {
-    profileSettings.push('# Use this config with aws --no-sign-request.')
-  } else {
-    profileSettings.push('# DATALAB_S3_AUTH_MODE selects device, client-credentials, or token.', credentialProcess(settings))
-  }
+  profileSettings.push(configLine('aws_access_key_id', settings.accessKeyId), configLine('aws_secret_access_key', settings.secretAccessKey))
+  if (settings.sessionToken) profileSettings.push(configLine('aws_session_token', settings.sessionToken))
   const config = configTemplate.replace(/\{\{(endpoint|profileSettings)\}\}/g,
     (_match, field: string) => field === 'endpoint' ? settings.endpoint : profileSettings.join('\n'))
   return { filename: `${filename}.config`, data: config, mimeType: 'text/plain;charset=utf-8' }

@@ -1,21 +1,18 @@
 # workspace-r
 
-workspace-r is the web UI and HTTP API for workspaces on Kubernetes.
-Provider Storage manages buckets. Provider Datalab supplies members, databases,
-volumes, virtual clusters, and S3 exports. If both providers use the same resource
-name, the dashboard shows their services in one workspace.
+Use workspace-r to manage a Kubernetes workspace and connect to its services.
+Sign in at `/workspaces` on your platform and select a workspace.
 
-Open `/workspaces` on your installation and select a workspace. Use the dashboard
-to connect to a ready service, then make a client request to confirm access.
-Use **Management** to request changes and check the dashboard for the result.
+The dashboard shows which services are ready. If you have admin access,
+open **Management** to add members or change resources.
 
-| Reader | Start here |
-| --- | --- |
-| Platform user | [Connect to a service or manage resources](workspace-management.md). |
-| Human or agent using kubectl | [Choose an identity and access scope](workspace-tokens.md). |
-| Platform operator | [Operate and troubleshoot workspace-r](operations.md). |
-| API client developer | [API reference](api.md) and [permissions](permissions.md). |
+- [Connect to a service](workspace-management.md#get-connection-details) or
+  [create a workspace](workspace-management.md#create-a-workspace).
+- [Use the AWS CLI with a bucket or export](workspace-management.md#aws-cli-access).
+- [Sign in with kubectl](workspace-tokens.md#human-login) or
+  [give an agent access](workspace-tokens.md#agent-access).
+- [Call the HTTP API](api.md) and [check permissions](permissions.md).
+- [Deploy workspace-r](operations.md) or [troubleshoot a connection](operations.md#diagnose-failures).
 
-Features depend on installed providers and your permissions. The
-[architecture](architecture.md) explains how the API, identity gateway, and
-providers work together.
+See [Architecture](architecture.md) for how the API, gateway, and providers
+work together.

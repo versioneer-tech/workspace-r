@@ -21,6 +21,8 @@
       const overviewData = '{{ overview_data | default("") | safe }}';
       const endpointsData = '{{ endpoints_data | safe }}';
       const frontendUrl = '{{ frontend_url | safe }}';
+      const awsExportConfigUrl = {{ aws_export_config_url | default('') | tojson }};
+      const logoutUrl = {{ logout_url | default('') | tojson }};
 
       function decodeData(base64String) {
         try {
@@ -137,10 +139,26 @@
       }
 
       function configureShell(username, title, nodes, extraSandboxRules = []) {
+        const profileItems = [];
+        if (awsExportConfigUrl) {
+          profileItems.push({
+            label: 'Download AWS config for exports',
+            icon: 'download',
+            externalLink: { url: awsExportConfigUrl, sameWindow: true }
+          });
+        }
+        if (logoutUrl) {
+          profileItems.push({
+            label: 'Log out',
+            icon: 'system-exit-2',
+            externalLink: { url: logoutUrl, sameWindow: true }
+          });
+        }
         Luigi.setConfig({
           navigation: {
             profile: {
-              staticUserInfoFn: () => ({ name: username })
+              staticUserInfoFn: () => ({ name: username }),
+              items: profileItems
             },
             nodes: () => nodes
           },

@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from http import HTTPStatus
+from importlib.metadata import version as package_version
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -30,7 +31,7 @@ from slugify import slugify
 
 from workspace_api import app, config, templates
 
-from .exports import export_inventory
+from .exports import AWS_EXPORT_CONFIG_NAME, AWS_EXPORT_CONFIG_PATH, aws_export_config, export_inventory
 from .exports import http_url as _http_url
 from .models import (
     EXPORT_NAME_PATTERN,
@@ -399,6 +400,34 @@ async def list_environments(request: Request, response: Response, provider: Work
     resources = _configuration_list(API_ENVIRONMENT, KIND_ENVIRONMENT, label_selector=PROVIDER_ENVIRONMENT_LABELS[provider])
     return sorted(
         name for item in resources if _environment_matches(item, provider) and (name := _resource_name(item)) and name != composition
+    )
+
+
+@app.get(AWS_EXPORT_CONFIG_PATH, response_class=Response, tags=["Workspaces"], summary="Download the AWS config for S3 exports")
+def download_aws_export_config(request: Request) -> Response:
+    if _provider_disabled(KIND_DATALAB):
+        raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="S3 exports are unavailable")
+    environments = _configuration_list(API_ENVIRONMENT, KIND_ENVIRONMENT, label_selector=DATALAB_ENVIRONMENT_LABEL)
+    logins = set()
+    for environment in environments:
+        iam = field(field(environment, "data"), "iam")
+        issuer = _http_url(field(iam, "issuerURL"))
+        client_id = _clean_str(field(iam, "exportLoginClientId"))
+        scope_name = _clean_str(field(field(iam, "s3ExportsScopeRef"), "name"))
+        if issuer and urlsplit(issuer).scheme == "https" and scope_name and client_id and all(33 <= ord(char) <= 126 for char in client_id):
+            logins.add((issuer.rstrip("/"), client_id))
+    if not logins:
+        raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="No S3 export login is configured")
+    if len(logins) > 1:
+        issuer = getattr(request.state, "token_claims", {}).get("iss")
+        logins = {login for login in logins if login[0] == issuer}
+        if len(logins) != 1:
+            raise HTTPException(status_code=HTTPStatus.CONFLICT, detail="Cannot select a single S3 export login for this issuer")
+    issuer, client_id = logins.pop()
+    return Response(
+        aws_export_config(issuer, client_id),
+        media_type="text/plain",
+        headers={"Content-Disposition": f'attachment; filename="{AWS_EXPORT_CONFIG_NAME}"', "Cache-Control": "no-store"},
     )
 
 
@@ -800,7 +829,9 @@ def _s3_export_metadata(datalab: Any, workspace_name: str) -> list[Connection]:
     return connections
 
 
-def _connections_from_datalab(datalab: Any, workspace_name: str, *, request: Request, resolve: Sequence[str]) -> list[Connection]:
+def _connections_from_datalab(
+    datalab: Any, workspace_name: str, *, request: Request, resolve: Sequence[str], resolve_export_credentials: bool
+) -> list[Connection]:
     status = _datalab_status(datalab)
     entries = [entry for entry in status.get("connections") or [] if isinstance(entry, dict)]
     roles = _workspace_roles(request, workspace_name)
@@ -862,7 +893,7 @@ def _connections_from_datalab(datalab: Any, workspace_name: str, *, request: Req
     for connection in exports:
         if not general_credentials and not connection.public and connection.role not in roles:
             continue
-        if _matches_connection_selector(connection, resolve):
+        if resolve_export_credentials and _matches_connection_selector(connection, resolve):
             if not connection.ready:
                 connection.resolution_error = "s3_proxy_unavailable"
             elif connection.public:
@@ -922,6 +953,7 @@ def _combine_workspace(
     *,
     resolve_connections: Sequence[str] = ("s3:primary",),
     resolve_oauth2: Sequence[str] = (),
+    resolve_export_credentials: bool = True,
     management: bool = False,
 ) -> Workspace:
     storage_cr = _get_cr(API_STORAGE, KIND_STORAGE, workspace_name, required=False)
@@ -931,11 +963,20 @@ def _combine_workspace(
 
     user_ctx = request.state.user
     workspace_perms = _workspace_permissions(request, workspace_name)
-    profile_only = not workspace_perms and bool(_workspace_profile_roles(request, workspace_name))
+    profile_roles = _workspace_profile_roles(request, workspace_name)
+    profile_only = not workspace_perms and bool(profile_roles)
     available_store_types = _available_store_types(datalab_cr is not None)
 
     storage_spec = _to_spec_dict(storage_cr) or {}
     datalab_spec = _to_spec_dict(datalab_cr) or {}
+    allowed_private_exports: set[str] | None = None
+    if UserPermission.VIEW_EXPORTS not in workspace_perms:
+        claims = getattr(request.state, "token_claims", {})
+        allowed_private_exports = (
+            {role.removeprefix("s3_") for role in profile_roles if role.startswith("s3_")}
+            if _payload_has_audience(claims, workspace_name)
+            else set()
+        )
 
     principal = storage_spec.get("principal") or workspace_name
 
@@ -995,7 +1036,9 @@ def _combine_workspace(
         )
 
     oauth2 = [] if profile_only else _oauth2_from_datalab(datalab_cr, workspace_name, resolve=resolve_oauth2)
-    connections = _connections_from_datalab(datalab_cr, workspace_name, request=request, resolve=resolve_connections)
+    connections = _connections_from_datalab(
+        datalab_cr, workspace_name, request=request, resolve=resolve_connections, resolve_export_credentials=resolve_export_credentials
+    )
     credentials: Credentials | None = None
     primary = next((connection for connection in connections if connection.type == "s3" and connection.name == "primary"), None)
     if primary and primary.credentials and primary.endpoint and primary.region and all_buckets:
@@ -1046,9 +1089,13 @@ def _combine_workspace(
         volumes=_volumes_from_datalab(datalab_cr, management=management) if UserPermission.VIEW_VOLUMES in workspace_perms else [],
         endpoints=[] if profile_only else _endpoints_from_datalab(datalab_cr),
         data=None if profile_only else _data_browser(datalab_cr),
-        exports=export_inventory(datalab_spec, _datalab_status(datalab_cr), workspace_name, management=management)
-        if UserPermission.VIEW_EXPORTS in workspace_perms
-        else [],
+        exports=export_inventory(
+            datalab_spec,
+            _datalab_status(datalab_cr),
+            workspace_name,
+            management=management,
+            allowed_private_exports=allowed_private_exports,
+        ),
         resource_version=field(field(datalab_cr, "metadata"), "resourceVersion") if management else None,
         connections=connections,
         oauth2=oauth2,
@@ -1312,6 +1359,19 @@ def _verified_workspace_claims(token: str, client: OAuth2Connection, keys: dict[
     return dict(claims)
 
 
+@app.get("/", include_in_schema=False)
+def landing_page(request: Request) -> Response:
+    if templates is None:
+        raise HTTPException(status_code=HTTPStatus.NOT_FOUND)
+
+    return templates.TemplateResponse(
+        request=request,
+        name="landing.html",
+        context={"version": package_version("workspace-r")},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get(
     "/workspaces",
     status_code=HTTPStatus.OK,
@@ -1371,6 +1431,10 @@ async def list_workspaces(request: Request) -> Response:
                 "endpoints_data": "",
                 "overview_data": _to_b64_json(overview),
                 "frontend_url": config.FRONTEND_URL,
+                "logout_url": config.GATEWAY_LOGOUT_URL if config.AUTH_MODE == "gateway" else "",
+                "aws_export_config_url": ""
+                if _provider_disabled(KIND_DATALAB)
+                else urlsplit(make_external_url(request, AWS_EXPORT_CONFIG_PATH)).path,
             },
             headers={"Cache-Control": "no-store"},
         )
@@ -1401,10 +1465,10 @@ async def list_workspaces(request: Request) -> Response:
         "ws_api permits service credentials; without ws_access or ws_admin, S3 requires a ready export and its s3_<export> role. "
         "Export credentials use the caller token with explicit region and expiration, without fallback to backend S3 keys. "
         "Virtual cluster credentials, including cluster-admin, require the selected instance's profile role. "
-        "Profile-only tokens expose only their selected connections and cannot read other credentials or management data. "
+        "Profile-only tokens can read their granted connections and published private exports and cannot access management data. "
         "Connection selectors never resolve OAuth2 entries. Only ready entries are resolved. "
         "If `Accept: text/html` and UI mode is enabled, "
-        "returns an HTML page embedding the workspace data."
+        "returns an HTML page embedding the workspace data without S3 export credentials."
     ),
     responses={
         200: {"description": "Workspace details returned."},
@@ -1452,12 +1516,20 @@ async def get_workspace(
     oauth2_selectors = [selector for selector in resolve_oauth2 or [] if selector != "none"]
     if oauth2_selectors:
         _require_workspace_permission(request, workspace_name, UserPermission.VIEW_OAUTH2_CREDENTIALS)
+    accept_header = request.headers.get("accept", "").lower()
+    dashboard = (
+        templates if "text/html" in accept_header and (config.UI_MODE == "ui" or request.query_params.get("devmode") == "true") else None
+    )
     ws = _combine_workspace(
-        request, workspace_name, resolve_connections=selectors, resolve_oauth2=oauth2_selectors, management=view == "management"
+        request,
+        workspace_name,
+        resolve_connections=selectors,
+        resolve_oauth2=oauth2_selectors,
+        resolve_export_credentials=dashboard is None,
+        management=view == "management",
     )
 
-    accept_header = request.headers.get("accept", "").lower()
-    if "text/html" in accept_header and templates is not None and (config.UI_MODE == "ui" or request.query_params.get("devmode") == "true"):
+    if dashboard is not None:
         workspace_data = _to_b64_json(ws.model_dump(mode="json", exclude_none=True))
 
         endpoints = [
@@ -1468,7 +1540,7 @@ async def get_workspace(
 
         endpoints_data = _to_b64_json(endpoints)
 
-        return templates.TemplateResponse(
+        return dashboard.TemplateResponse(
             request=request,
             name="ui.html",
             context={
@@ -1477,6 +1549,10 @@ async def get_workspace(
                 "overview_data": "",
                 "endpoints_data": endpoints_data,
                 "frontend_url": config.FRONTEND_URL,
+                "logout_url": config.GATEWAY_LOGOUT_URL if config.AUTH_MODE == "gateway" else "",
+                "aws_export_config_url": ""
+                if _provider_disabled(KIND_DATALAB)
+                else urlsplit(make_external_url(request, AWS_EXPORT_CONFIG_PATH)).path,
             },
             headers={"Cache-Control": "no-store"},
         )

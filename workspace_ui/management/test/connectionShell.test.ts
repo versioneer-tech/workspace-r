@@ -6,9 +6,10 @@ import vm from 'node:vm'
 const shell = readFileSync(new URL('../../luigi-shell/ui.html', import.meta.url), 'utf8')
 
 interface BrowserData { enabled: boolean; ready: boolean; read_only?: boolean; url?: string }
-interface NavNode { label: string; externalLink?: { url: string }; onNodeActivation?: () => boolean }
+interface NavNode { label: string; externalLink?: { url: string; sameWindow?: boolean }; onNodeActivation?: () => boolean }
+const awsExportConfigUrl = '/workspaces/datalab-exports.config'
 
-async function openShell(permissions: string[], query = '', loadFails = false, overview?: object, data?: BrowserData) {
+async function openShell(permissions: string[], query = '', loadFails = false, overview?: object, data?: BrowserData, logoutUrl = '') {
   const workspace = { name: 'ws-alice', user: { name: 'alice', permissions }, datalab: { connections: [], oauth2: [], data } }
   const resolved = {
     ...workspace,
@@ -23,6 +24,8 @@ async function openShell(permissions: string[], query = '', loadFails = false, o
     .replace('{{ workspace_data | safe }}', Buffer.from(JSON.stringify(workspace)).toString('base64'))
     .replace('{{ endpoints_data | safe }}', Buffer.from('[]').toString('base64'))
     .replace('{{ frontend_url | safe }}', '/ui/management')
+    .replace("{{ aws_export_config_url | default('') | tojson }}", JSON.stringify(awsExportConfigUrl))
+    .replace("{{ logout_url | default('') | tojson }}", JSON.stringify(logoutUrl))
     .match(/<script>([\s\S]+)<\/script>/)?.[1]
   assert.ok(source)
   const requests: { url: URL; options: { headers: { Accept: string }; cache: string } }[] = []
@@ -32,6 +35,7 @@ async function openShell(permissions: string[], query = '', loadFails = false, o
   let overviewContext: unknown
   let viewUrl = ''
   let children: NavNode[] = []
+  let profileItems: NavNode[] = []
   await vm.runInNewContext(source, {
     URL,
     atob,
@@ -43,7 +47,10 @@ async function openShell(permissions: string[], query = '', loadFails = false, o
     },
     Luigi: {
       setConfig: (config: {
-        navigation: { nodes: () => { viewUrl: string; children?: NavNode[]; context: { workspace?: typeof workspace; workspaceOverview?: unknown } }[] }
+        navigation: {
+          nodes: () => { viewUrl: string; children?: NavNode[]; context: { workspace?: typeof workspace; workspaceOverview?: unknown } }[]
+          profile: { items: NavNode[] }
+        }
         settings: { customSandboxRules?: string[] }
       }) => {
         const node = config.navigation.nodes()[0]
@@ -51,11 +58,12 @@ async function openShell(permissions: string[], query = '', loadFails = false, o
         overviewContext = node?.context.workspaceOverview
         viewUrl = node?.viewUrl ?? ''
         children = node?.children ?? []
+        profileItems = config.navigation.profile.items
         sandboxRules = config.settings.customSandboxRules ?? []
       },
     },
   })
-  return { requests, context, overviewContext, viewUrl, sandboxRules, children, message: body.textContent }
+  return { requests, context, overviewContext, viewUrl, sandboxRules, children, profileItems, message: body.textContent }
 }
 
 test('data browsing opens only a ready, enabled, safe published address', async () => {
@@ -159,4 +167,26 @@ test('the overview opens the Quasar list without workspace or credential request
   assert.equal(page.viewUrl, '/ui/management#/workspaces')
   assert.ok(page.sandboxRules.includes('allow-top-navigation-by-user-activation'))
   assert.equal(JSON.stringify(page.overviewContext), JSON.stringify(overview))
+})
+
+test('the overview and workspace profile menus link to the same AWS config', async () => {
+  const overview = await openShell([], '', false, { username: 'alice', workspaces: [] })
+  const workspace = await openShell([])
+  for (const page of [overview, workspace]) {
+    assert.equal(page.profileItems[0]?.externalLink?.url, awsExportConfigUrl)
+  }
+})
+
+test('the profile menu opens the configured gateway logout in the current window', async () => {
+  const logoutUrl = '/oauth2/sign_out?rd=%2F'
+  const overview = { username: 'alice', workspaces: [] }
+  for (const context of [undefined, overview]) {
+    const configured = await openShell([], '', false, context, undefined, logoutUrl)
+    const logout = configured.profileItems.find(item => item.label === 'Log out')
+    assert.ok(logout?.externalLink)
+    assert.equal(logout.externalLink.url, logoutUrl)
+    assert.equal(logout.externalLink.sameWindow, true)
+  }
+  const unconfigured = await openShell([])
+  assert.equal(unconfigured.profileItems.some(item => item.label === 'Log out'), false)
 })

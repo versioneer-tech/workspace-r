@@ -1,10 +1,33 @@
 # Copyright 2026, EOX (https://eox.at) and Versioneer (https://versioneer.at)
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from .models import ExportHTTP, ExportS3, ExportSource, S3Export, validate_export_name
+
+AWS_EXPORT_CONFIG_NAME = "datalab-exports.config"
+AWS_EXPORT_CONFIG_PATH = "/workspaces/" + AWS_EXPORT_CONFIG_NAME
+
+
+def aws_export_config(issuer: str, client_id: str) -> str:
+    settings = {"issuer": issuer, "clientId": client_id}
+    source = Path(__file__).with_name("export_credentials.py").read_text(encoding="utf-8")
+    source = source.replace("settings: dict[str, Any] = {}", f"settings: dict[str, Any] = {settings!r}", 1)
+    # AWS treats the indented lines as one argument. Restore the source line breaks before execution.
+    lines = ["exec('\\n'.join((", *(json.dumps(line) + "," for line in source.split("\n")), ")))"]
+    command = "\n    ".join(lines).replace("\\", "\\\\").replace('"', '\\"')
+    return (
+        "# Use the AWS CLI command for your export to supply its endpoint and signing ID.\n"
+        "[profile datalab-exports]\n"
+        "region = us-east-1\n"
+        "endpoint_url = https://datalab.invalid\n"
+        "s3 =\n"
+        "    addressing_style = path\n"
+        f'credential_process = python3 -I -c "{command}"\n'
+    )
 
 
 def http_url(value: object) -> str | None:
@@ -22,11 +45,17 @@ def http_url(value: object) -> str | None:
     return None
 
 
-def export_inventory(spec: dict[str, Any], status: dict[str, Any], workspace: str, *, management: bool = False) -> list[S3Export]:
+def export_inventory(
+    spec: dict[str, Any],
+    status: dict[str, Any],
+    workspace: str,
+    *,
+    management: bool = False,
+    allowed_private_exports: set[str] | None = None,
+) -> list[S3Export]:
     settings = spec.get("s3")
-    declarations = settings.get("exports") or {} if isinstance(settings, dict) else {}
-    if not isinstance(declarations, dict):
-        declarations = {}
+    declared_exports = settings.get("exports") if isinstance(settings, dict) else None
+    declarations = declared_exports if isinstance(declared_exports, dict) else {}
     published = status.get("exports")
     entries = published if isinstance(published, list) else []
     result: dict[str, S3Export] = {}
@@ -40,6 +69,8 @@ def export_inventory(spec: dict[str, Any], status: dict[str, Any], workspace: st
             continue
         declared = declarations.get(name)
         current = isinstance(declared, dict) and declared.get("public", False) is raw["public"]
+        if allowed_private_exports is not None and (not current or raw["public"] or name not in allowed_private_exports):
+            continue
         entry = S3Export(name=name, public=raw["public"], ready=current and raw.get("ready") is True)
         entry.state = "removing" if name not in declarations else "ready" if entry.ready else "preparing"
         http = raw.get("http")
@@ -64,7 +95,7 @@ def export_inventory(spec: dict[str, Any], status: dict[str, Any], workspace: st
                 signing_id=None if entry.public else signing_id if isinstance(signing_id, str) else None,
             )
         result.setdefault(name, entry)
-    if management:
+    if management and allowed_private_exports is None:
         for name, declaration in declarations.items():
             try:
                 validate_export_name(name)

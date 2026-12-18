@@ -22,18 +22,19 @@ const s3Actions = loadComponent('S3CommandButton.vue', { quasar: { useQuasar: ()
 const exportsCard = loadComponent('ExportsCard.vue', { '@/components/S3CommandButton.vue': { default: s3Actions } })
 
 interface Action {
-  label: string
+  label?: string
+  'aria-label'?: string
   disable: boolean
   href?: string
 }
 
-async function exportActions({ clientReady = true, ...fields }: Partial<S3Export> & { clientReady?: boolean }) {
+async function exportActions(fields: Partial<S3Export>) {
   const entry = { name: 'imagery', public: false, ready: true, state: 'ready', ...fields }
-  const oauth2 = [{ name: 'test-workspace', ready: clientReady, issuer_url: 'https://iam.example.org' }]
-  const app = createSSRApp(exportsCard, { exports: [entry], workspaceName: 'test-workspace', oauth2 })
+  const app = createSSRApp(exportsCard, { exports: [entry] })
   const actions = new Map<string, Action>()
   app.component('q-btn', (props: Action) => {
-    actions.set(props.label, props)
+    const name = props.label ?? props['aria-label']
+    if (name) actions.set(name, props)
     return null
   })
   for (const tag of ['q-card', 'q-card-section', 'q-space', 'q-badge', 'q-separator', 'q-list', 'q-item', 'q-item-section']) {
@@ -64,22 +65,18 @@ test('the STAC action opens the published catalog when ready', async () => {
 const s3 = { ready: true, endpoint_url: 'https://data.example.org', bucket: 'imagery' }
 const signed = { ...s3, signing_id: 'test-signing-id' }
 
-test('public exports can be copied or downloaded without a ready OAuth2 client', async () => {
-  const actions = await exportActions({ public: true, s3, clientReady: false })
-  assert.equal(actions.get('Copy AWS CLI command')?.disable, false)
-  assert.equal(actions.get('Download AWS config')?.disable, false)
-})
-
-test('private exports offer only a config download', async () => {
-  const actions = await exportActions({ s3: signed })
-  assert.equal(actions.has('Copy AWS CLI command'), false)
-  assert.equal(actions.get('Download AWS config')?.disable, false)
-})
-
-test('private downloads wait for S3, a signing ID, and the workspace OAuth2 client', async () => {
-  for (const fields of [{ s3: { ...signed, ready: false } }, { s3 }, { s3: signed, clientReady: false }]) {
+test('ready public and private exports offer commands without their own downloads', async () => {
+  for (const fields of [{ public: true, s3 }, { s3: signed }]) {
     const actions = await exportActions(fields)
-    assert.equal(actions.has('Copy AWS CLI command'), false)
-    assert.equal(actions.get('Download AWS config')?.disable, true)
+    assert.equal(actions.get('Copy AWS CLI command')?.disable, false)
+    assert.equal(actions.get('Copy AWS CLI command')?.label, undefined)
+    assert.equal(actions.has('Download AWS config'), false)
+  }
+})
+
+test('private export commands wait for S3 readiness and a signing ID', async () => {
+  for (const fields of [{ s3: { ...signed, ready: false } }, { s3 }]) {
+    const actions = await exportActions(fields)
+    assert.equal(actions.get('Copy AWS CLI command')?.disable, true)
   }
 })

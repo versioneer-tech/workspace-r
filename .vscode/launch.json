@@ -15,6 +15,7 @@
                 "UI_MODE": "ui",
                 "SESSION_MODE": "auto",
                 "AUTH_MODE": "gateway",
+                "GATEWAY_LOGOUT_URL": "/",
                 "AUTH_DEBUG": "true",
                 "AUTH_AUDIENCE": "workspace-api"
             },
@@ -43,6 +44,7 @@
                 "UI_MODE": "ui",
                 "SESSION_MODE": "auto",
                 "AUTH_MODE": "gateway",
+                "GATEWAY_LOGOUT_URL": "/",
                 "AUTH_DEBUG": "true",
                 "AUTH_AUDIENCE": "workspace-api"
             },

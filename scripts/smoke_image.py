@@ -32,6 +32,7 @@ def main() -> None:
         server.wait(timeout=10)
     with TestClient(app) as client:
         assert client.get("/probe").status_code == 200
+        assert client.get("/").status_code == 200
         assert client.get("/status").status_code == 401
         assert client.get("/workspaces").status_code == 401
         assert client.get("/ui/management/").status_code == 200

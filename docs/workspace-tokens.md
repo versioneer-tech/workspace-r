@@ -1,59 +1,73 @@
 # Human and agent access
 
-Use [human login](#human-login) when you run kubectl yourself. For an agent,
-[issue a token with selected scopes](#agent-access) and give it only that token.
-Both paths need a ready connection, a reachable endpoint, and the required
-[workspace or profile roles](permissions.md).
+For kubectl, download a kubeconfig from **Virtual clusters** on the dashboard.
+
+| Sign-in method | Kubeconfig |
+| --- | --- |
+| [Browser login](#human-login) | Built-in `cluster-admin` profile. You need its role to download it. |
+| [Token file](#headless-kubectl) | Namespace profile for the task |
+
+For private S3 exports, see [AWS CLI login](workspace-management.md#private-export-login).
+To delegate a task, [issue an agent token](#agent-access).
 
 ## Human login
 
-1. Open your workspace dashboard and download the built-in `cluster-admin`
-   kubeconfig for the required virtual cluster. Its helper needs Python 3.
-2. Expand the client row under **OAuth2** and copy its client secret to a private file
-   containing only its value. Restrict its permissions to your account.
-3. Run kubectl and approve the device login in your browser:
+You need kubectl, Python 3, and [access to the workspace client secret](permissions.md#credentials).
+Your Keycloak account needs the `offline_access` role, and the realm must
+allow offline sessions. If you only have a namespace profile, use a
+[token file](#headless-kubectl).
 
-   ```bash
-   chmod 600 /private/workspace-client-secret
-   DATALAB_CLIENT_SECRET_FILE=/private/workspace-client-secret \
-     kubectl --kubeconfig ./workspace.kubeconfig get namespaces
-   ```
+1. Expand the cluster's `cluster-admin` row and select **Download kubeconfig**.
+   Save it as `workspace.kubeconfig`.
+2. Under **OAuth2**, expand the row with your workspace's client name and
+   issuer. Save only the client secret in a private file.
+3. For **namespace access only**, replace the permission after `--scope` in
+   a private copy of the kubeconfig with your [assigned scope](#select-scopes).
+   For `ws-alice:vclusters_vc0_demo`, use `-n demo get pods` in place of
+   `get namespaces` below.
+4. Run kubectl with your file paths. When prompted, open the URL, enter the
+   code, and sign in with your Keycloak account.
 
-For namespace-only login, use a private copy of that kubeconfig. Replace the
-permission after `--scope` with the assigned namespace scope, for example
-`ws-alice:vclusters_vc0_demo`, and select namespace `demo` in kubectl. Keep the
-server, CA, and helper. A downloaded namespace profile uses supplied-token
-mode and does not start device login. See the
-[provider login guide](https://provider-datalab.versioneer.at/1.0.0-rc.6/how-to-guides/vcluster-access/#human-access)
-for the scope-edit command and login cache details.
+```bash
+chmod 600 /private/workspace-client-secret
+DATALAB_CLIENT_SECRET_FILE=/private/workspace-client-secret \
+  kubectl --kubeconfig ./workspace.kubeconfig get namespaces
+```
 
-The client ID and secret identify the workspace client; browser approval
-identifies you. Both human roles can read the secret; see
-[permissions](permissions.md).
-
-For other clients, read `<issuer>/.well-known/openid-configuration` and
-authenticate the workspace client on both requests:
-
-1. Request a device code at `device_authorization_endpoint` with
-   `scope=openid <selected-scopes>`.
-2. Poll `token_endpoint` with
-   `grant_type=urn:ietf:params:oauth:grant-type:device_code` and the device code.
-   Follow the returned polling interval and any `slow_down` response.
+The client secret identifies the application. Your browser login determines
+which user kubectl acts as. The helper reuses and renews that login for the
+same issuer, client, and scopes. See [how to switch accounts](#refresh-the-browser-login-once)
+or the [provider guide to scopes and caching](https://provider-datalab.versioneer.at/1.0.0-rc.6/how-to-guides/vcluster-access/#human-access).
 
 ## Agent access
 
-A human or trusted process issues the token. The agent can then work without
-a browser or the shared client secret.
+A person or trusted service issues the token. Use [your identity](#use-your-identity)
+if the agent acts on your behalf. Use the [workspace service account](#use-the-workspace-service-account)
+for jobs that run independently of your login.
 
-| Choice | How to issue the token | Identity seen by services |
-| --- | --- | --- |
-| Act with your identity | Exchange your human access token with selected scopes. | Your user account. |
-| Act independently of your login | Request a token with client credentials and selected scopes. | The existing workspace service account. |
+### Select scopes
+
+A scope selects a permission the account already has. Separate multiple
+scopes with spaces.
+
+| Task | Scope for `ws-alice` |
+| --- | --- |
+| Use namespace profile `demo` in `vc0` | `ws-alice:vclusters_vc0_demo` |
+| Administer `vc0` | `ws-alice:vclusters_vc0_cluster-admin` |
+| Read private S3 export `project-a` | `ws-alice:s3_project-a` |
+| Read PostgreSQL, Valkey, registry, or custom credentials | `ws-alice:ws_api` |
+
+Both examples request access to `demo` in `vc0`. Find `token_endpoint` at
+`<issuer>/.well-known/openid-configuration`.
 
 ### Use your identity
 
-Authenticate the workspace client and POST these form fields to Keycloak's
-`token_endpoint`:
+Use a source token issued to `ws-alice` or with `ws-alice` in `aud`. If your
+platform restricts exchange to the source token's scopes, the source token
+must already include the requested scope.
+
+Authenticate as the workspace client and POST these form fields to
+`token_endpoint`. Replace `workspace-api` with your configured API audience.
 
 ```text
 grant_type=urn:ietf:params:oauth:grant-type:token-exchange
@@ -65,12 +79,12 @@ audience=ws-alice
 audience=workspace-api
 ```
 
-Select only the scopes needed for the task. The token uses your identity.
+Check that the result has both audiences and only `vclusters_vc0_demo` in
+`resource_access.ws-alice.roles`.
 
 ### Use the workspace service account
 
-Authenticate the same client and select the task scopes. Curl prompts for
-the client secret:
+Replace the URL with your token endpoint. Curl prompts for the client secret.
 
 ```bash
 curl --fail-with-body --user 'ws-alice' \
@@ -79,83 +93,95 @@ curl --fail-with-body --user 'ws-alice' \
   https://iam.example.org/realms/workspaces/protocol/openid-connect/token
 ```
 
-Use the endpoint from issuer discovery. No human login is needed.
-
-Give the agent the `access_token` value in a private file. Keep the client
-secret, login and refresh credentials, and broader tokens outside its access.
-
-## Select scopes
-
-Separate scopes with spaces. Available scopes depend on account grants and
-Keycloak policy; selecting scopes does not change account permissions.
-
-| Task | Scope for workspace `ws-alice` |
-| --- | --- |
-| Namespace profile `demo` in `vc0` | `ws-alice:vclusters_vc0_demo` |
-| Cluster-admin in `vc0` | `ws-alice:vclusters_vc0_cluster-admin` |
-| Private S3 export `project-a` | `ws-alice:s3_project-a` |
-| PostgreSQL, Valkey, registry, or custom credentials | `ws-alice:ws_api` |
-
-A profile-only token must omit `ws_api`, human workspace roles, and unselected
-profiles. Add `ws_api` only when the task needs general service credentials.
-The trusted issuer must check the returned token's roles, audiences, and expiry
-before it passes the token to an agent. If the claims are broader than requested,
-stop and ask the platform operator to check Keycloak scope mappings.
-
 ## Use the agent token
 
-For a private S3 export, give the agent a token for that export only.
-Use the downloaded [AWS config in token mode](workspace-management.md#private-export-login).
+Before handing over the token, check its roles, audiences, and expiry.
+For a single profile, reject tokens that include other profiles, `ws_api`,
+`ws_access`, or `ws_admin`. If permissions differ from your request, ask
+the platform operator to check the Keycloak scope mappings.
 
-To retrieve credentials through the API, send the token as a Bearer token to
-`GET /workspaces/<workspace>?resolve_connections=<type>:<name>`.
-Use the connection's published `type` and `name`, for example
-`vcluster:vclusters.vc0.demo`, `s3-export:project-a`, or `postgres:pg0`.
-See [connection selectors](permissions.md#select-connections).
+Give the agent only the `access_token` value in a private file. Keep the
+client secret, original login, and refresh token private. For service
+credentials such as a database password, [request the connection through the API](api.md#get-a-connection).
 
 ### Headless kubectl
 
-Run the provider helper with the token file and downloaded namespace profile:
+Save the `demo` namespace profile as `demo.kubeconfig` and supply its token.
 
 ```bash
 DATALAB_ACCESS_TOKEN_FILE=/private/task-access-token \
-  kubectl --kubeconfig ./workspace.kubeconfig -n demo get pods
+  kubectl --kubeconfig ./demo.kubeconfig -n demo get pods
 ```
 
-Alternatively, in a private copy of the kubeconfig, replace the selected user's
-`exec` entry with:
+To use kubectl without the Python helper, replace the user's `exec` entry
+in a private copy of the kubeconfig. Keep the server, CA, context, and namespace.
 
 ```yaml
 user:
   tokenFile: /private/task-access-token
 ```
 
-Keep the server, CA, context, and namespace. Restrict access to both files and run
-`kubectl --kubeconfig /private/task.kubeconfig get pods`. A namespace setting
-does not limit a cluster-admin token.
+Run `kubectl --kubeconfig /private/task.kubeconfig -n demo get pods`.
+Selecting a namespace does not restrict a cluster-admin token.
+If login fails or kubectl returns `Forbidden`, see [troubleshooting](operations.md#diagnose-failures).
 
-A successful read confirms access to that namespace. If login fails or kubectl
-returns `Forbidden`, use the [failure checks](operations.md#diagnose-failures).
-Keep the profile name and error message; do not include the token or kubeconfig.
+### Private S3 exports
+
+Download the [shared AWS config](workspace-management.md#private-export-login).
+In the agent's shell, switch to the download directory, set these variables,
+and run the command from the export row.
+
+```bash
+export DATALAB_S3_AUTH_MODE=token
+export DATALAB_ACCESS_TOKEN_FILE=/private/task-access-token
+```
+
+The helper skips login and caching. For `project-a`, the token needs audience
+`ws-alice` and exactly one role in that workspace, `s3_project-a`.
+
+A trusted service can instead set `DATALAB_S3_AUTH_MODE=client-credentials`
+and point `DATALAB_CLIENT_SECRET_FILE` at its private workspace secret file.
+The helper caches service account tokens separately for each workspace and export.
 
 ## Expiry, logout, and revocation
 
-Keycloak sets the expiry for both token types. There is no standard per-request
-expiry parameter.
+Keycloak sets the token lifetime. For longer tasks, issue a replacement
+access token when needed. Keep renewal credentials with the issuer.
 
-- **Your identity:** an exchanged token normally expires no later than its source
-  access token. Logout can end renewal, but offline grants can allow renewal
-  after logout. Keycloak does not chain access-token revocation.
-  See [token exchange](https://www.keycloak.org/securing-apps/token-exchange#_revocation).
-- **Service account:** the configured realm/client lifespan applies, independently
-  of your login or logout.
-  See [service accounts](https://www.keycloak.org/docs/latest/server_admin/index.html#_service_accounts).
+- An [exchanged token](https://www.keycloak.org/securing-apps/token-exchange#_revocation)
+  normally expires no later than the original. Revoking the original access
+  token does not revoke the exchanged one.
+- A [service account token](https://www.keycloak.org/docs/latest/server_admin/index.html#_service_accounts)
+  follows the realm or client lifetime, independently of your login.
 
-For longer tasks, the human or trusted issuer supplies replacement access
-tokens. Keep renewal credentials outside the agent's access. Services that
-validate JWTs locally can accept issued tokens until expiry, even after logout
-or revocation. Immediate rejection needs checks on every access path; see
-[operator requirements](operations.md#identity-provider-and-proxy-dependencies).
+Services that validate tokens locally can accept them until expiry, even
+after logout or revocation. Offline sessions can survive logout.
+[Operators](operations.md#identity-provider-and-proxy-dependencies) must
+revoke or rotate static credentials retrieved with `ws_api` separately.
 
-Token expiry does not invalidate static service credentials already retrieved
-with `ws_api`. Those credentials need separate revocation or rotation.
+## Refresh the browser login once
+
+1. Save a private copy of the browser login kubeconfig as
+   `workspace-force-login.kubeconfig`. Append `- --force-login` to the
+   user's `exec.args` list.
+2. Run the command below once. To switch accounts, open the login link
+   in a private browser window.
+
+```bash
+DATALAB_CLIENT_SECRET_FILE=/private/workspace-client-secret \
+  kubectl --kubeconfig ./workspace-force-login.kubeconfig get --raw=/version
+```
+
+Return to the original kubeconfig to reuse the new login. For a profile that
+uses a token file, replace the token in the file.
+
+## Device login from another client
+
+Look up both endpoints at `<issuer>/.well-known/openid-configuration`.
+Authenticate the workspace client on both requests.
+
+1. Request a code at `device_authorization_endpoint` with
+   `scope=openid <selected-scopes>`.
+2. Poll `token_endpoint` with the device code and
+   `grant_type=urn:ietf:params:oauth:grant-type:device_code`.
+   Follow the polling interval and any `slow_down` response.

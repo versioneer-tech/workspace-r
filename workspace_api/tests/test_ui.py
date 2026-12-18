@@ -21,6 +21,9 @@ def test_incomplete_ui_bundle_is_not_selected(tmp_path: Path, monkeypatch: pytes
 
     (tmp_path / "management").mkdir()
     (tmp_path / "management" / "index.html").write_text("frontend")
+    assert get_dist_dir() is None
+
+    (tmp_path / "landing.html").write_text("landing")
     assert get_dist_dir() == tmp_path
 
 

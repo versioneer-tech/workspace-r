@@ -22,8 +22,7 @@ rawImports.deregister()
 const endpoint = 'https://data.example.org'
 const publicExport: S3CommandOptions = { mode: 'public', endpoint, bucket: 'imagery' }
 const privateExport: S3CommandOptions = {
-  ...publicExport, mode: 'private', region: 'test-region',
-  issuer: 'https://iam.example.org/realms/workspaces', clientId: 'ws-alice', exportName: 'imagery', signingId: 'ws-alice.s3.imagery',
+  ...publicExport, mode: 'private', region: 'test-region', signingId: 'ws-alice.s3.imagery',
 }
 const bucket: S3CommandOptions = {
   mode: 'bucket', endpoint, bucket: 'test-bucket', accessKeyId: 'test-key', secretAccessKey: 'test-secret',
@@ -99,15 +98,11 @@ test('one-line commands preserve shell metacharacters as literal argument and cr
   ])
 })
 
-test('downloaded AWS profiles use the published S3 service and the selected credentials', () => {
+test('downloaded bucket profiles use the published S3 service and the selected credentials', () => {
   const files = {
-    public: awsConfigDownload(publicExport),
     bucket: awsConfigDownload(bucket),
     session: awsConfigDownload({ ...bucket, sessionToken: 'test-session' }),
-    private: awsConfigDownload({ ...privateExport, secretAccessKey: 'test-excluded-secret' }),
   }
-  assert.equal(files.private.filename, 'imagery-aws.config')
-  assert.equal(files.public.filename, 'imagery-aws.config')
   assert.equal(files.bucket.filename, 'test-bucket-aws.config')
   const testFile = fileURLToPath(new URL('./s3_credentials.py', import.meta.url))
   const checks = spawnSync('python3', ['-I', testFile], {
@@ -116,21 +111,27 @@ test('downloaded AWS profiles use the published S3 service and the selected cred
   assert.equal(checks.status, 0, checks.stdout + checks.stderr)
 })
 
-test('private exports require login metadata and cannot be copied as shell commands', () => {
-  assert.throws(() => awsCliCommand(privateExport))
-  for (const key of ['signingId', 'issuer', 'clientId', 'exportName']) {
-    assert.throws(() => awsConfigDownload({ ...privateExport, [key]: undefined }), key)
-  }
-  assert.throws(() => awsConfigDownload({ ...privateExport, issuer: 'http://iam.example.org' }))
+test('private export commands select the shared profile and pass the published S3 settings', () => {
+  const command = awsCliCommand(privateExport)
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-c', `
+aws() { printf '%s\\0' "$AWS_CONFIG_FILE" "$AWS_SHARED_CREDENTIALS_FILE" "$DATALAB_S3_SIGNING_ID" "$@"; }
+${command}
+`], { encoding: 'utf8', env: {} })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.stdout.split('\0').slice(0, -1), [
+    './datalab-exports.config', '/dev/null', 'ws-alice.s3.imagery',
+    's3', 'ls', 's3://imagery/', '--endpoint-url', endpoint, '--region', 'test-region', '--profile', 'datalab-exports',
+  ])
+  assert.throws(() => awsCliCommand({ ...privateExport, signingId: undefined }))
+  assert.throws(() => awsConfigDownload(privateExport))
+  assert.throws(() => awsConfigDownload(publicExport))
 })
 
 test('AWS actions reject unsafe endpoints and multiline config values', () => {
   for (const endpoint of ['http://data.example.org', 'https://user:secret@data.example.org', 'https://data.example.org/\nvalue']) {
-    for (const settings of [publicExport, bucket, privateExport]) {
-      assert.throws(() => awsConfigDownload({ ...settings, endpoint }))
-    }
-    assert.throws(() => awsCliCommand({ ...bucket, endpoint }))
+    assert.throws(() => awsConfigDownload({ ...bucket, endpoint }))
+    for (const settings of [publicExport, bucket, privateExport]) assert.throws(() => awsCliCommand({ ...settings, endpoint }))
   }
   assert.throws(() => awsConfigDownload({ ...bucket, secretAccessKey: 'value\n[profile injected]' }))
-  assert.throws(() => awsConfigDownload({ ...privateExport, region: 'us-east-1\n[profile injected]' }))
+  assert.throws(() => awsConfigDownload({ ...bucket, region: 'us-east-1\n[profile injected]' }))
 })
