@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
-import re
 
 PREFIX_FOR_NAME = os.environ.get("PREFIX_FOR_NAME", "")
 DISABLE_STORAGE = os.environ.get("DISABLE_STORAGE", "false")
