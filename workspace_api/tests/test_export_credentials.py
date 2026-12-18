@@ -72,10 +72,14 @@ def test_profile_menu_download_is_available_without_workspace_membership(client:
     assert client.get(AWS_EXPORT_CONFIG_PATH).status_code == 401
     download = client.get(AWS_EXPORT_CONFIG_PATH, headers=headers)
     assert download.status_code == 200
-    assert download.headers["content-disposition"] == 'attachment; filename="datalab-exports.config"'
+    assert download.headers["content-disposition"] == 'attachment; filename="test.exports.awsconfig"'
     assert download.headers["cache-control"] == "no-store"
     environment.get.assert_called_once_with(label_selector=views.DATALAB_ENVIRONMENT_LABEL)
     assert "eoapi" in download.text and "internal.example.org" not in download.text
+    config = configparser.RawConfigParser()
+    config.read_string(download.text)
+    assert config["profile datalab-exports"]["region"] == "not.set"
+    assert config["profile datalab-exports"]["endpoint_url"].endswith(".invalid")
 
     path = tmp_path / "access token"
     expiry = int(time.time()) + 300

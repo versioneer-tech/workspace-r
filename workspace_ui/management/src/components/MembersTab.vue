@@ -16,8 +16,7 @@
   </div>
 
   <q-table
-    class="my-sticky-header-table"
-    style="height: calc(100vh - 330px)"
+    class="my-sticky-header-table management-table-full-height"
     :rows="myMemberships"
     :columns="memberColumns"
     row-key="member"
@@ -25,6 +24,7 @@
     bordered
     :pagination="initialPagination"
     :rows-per-page-options="[0]"
+    no-data-label="No members are configured."
   >
 
     <template v-slot:body-cell-role="props">

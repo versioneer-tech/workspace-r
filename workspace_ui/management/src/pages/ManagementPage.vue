@@ -36,7 +36,7 @@
           </q-tabs>
 
           <q-separator/>
-          <q-tab-panels v-model="activeTab" animated>
+          <q-tab-panels v-model="activeTab" animated class="workspace-management-panels">
             <q-tab-panel v-if="canSeeMembers" name="members">
               <MembersTab
                 :workspace-name="form.name"
@@ -258,6 +258,14 @@ onUnmounted(() => clearInterval(exportPoll))
 </script>
 
 <style lang="sass">
+.workspace-management-panels
+  .management-table-full-height
+    height: max(180px, calc(100vh - 330px))
+
+  .q-table__bottom--nodata
+    min-height: 64px
+    padding: 12px 16px
+
 .my-sticky-header-table
   --hdr1: 48px
 

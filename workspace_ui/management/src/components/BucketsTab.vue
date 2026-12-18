@@ -26,6 +26,7 @@
     bordered
     :pagination="bucketInitialPagination"
     :rows-per-page-options="[0]"
+    no-data-label="No buckets are configured."
   >
 
     <template v-slot:body-cell-discoverable="props">
@@ -193,6 +194,7 @@
     flat
     :rows-per-page-options="[0]"
     :pagination="bucketInitialPagination"
+    no-data-label="No buckets match the current view."
   >
     <template #body-cell-status="props">
       <q-td :props="props">

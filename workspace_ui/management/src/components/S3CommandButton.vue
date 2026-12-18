@@ -1,6 +1,4 @@
 <template>
-  <q-btn v-if="!copyOnly" class="s3-action self-start q-mt-sm" outline no-caps icon="download"
-    label="Download AWS config" :disable="disabled || !options" @click="download" />
   <div v-if="endpoint || options?.endpoint" class="s3-address q-mt-sm">
     <span class="text-caption">{{ endpoint || options?.endpoint }} · s3://{{ bucket || options?.bucket }}/</span>
     <q-btn flat round dense size="sm" icon="content_copy" aria-label="Copy AWS CLI command"
@@ -11,15 +9,14 @@
 </template>
 
 <script setup lang="ts">
-import { copyToClipboard, exportFile, useQuasar } from 'quasar'
-import { awsCliCommand, awsConfigDownload, type S3CommandOptions } from '@/services/awsCli'
+import { copyToClipboard, useQuasar } from 'quasar'
+import { awsCliCommand, type S3CommandOptions } from '@/services/awsCli'
 
 const props = defineProps<{
   options?: S3CommandOptions | undefined
   endpoint?: string | undefined
   bucket?: string
   disabled?: boolean
-  copyOnly?: boolean
 }>()
 const $q = useQuasar()
 
@@ -33,17 +30,6 @@ async function copy() {
     $q.notify({ type: 'positive', color: 'green-9', message })
   } catch {
     $q.notify({ type: 'negative', message: 'Could not copy the AWS CLI command.' })
-  }
-}
-
-function download() {
-  if (!props.options || props.disabled) return
-  try {
-    const { filename, data, mimeType } = awsConfigDownload(props.options)
-    const result = exportFile(filename, data, { mimeType })
-    if (result !== true) throw result
-  } catch {
-    $q.notify({ type: 'negative', message: 'Could not download the AWS config.' })
   }
 }
 </script>

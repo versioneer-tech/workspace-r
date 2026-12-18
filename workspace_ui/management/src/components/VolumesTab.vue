@@ -4,7 +4,8 @@
     <q-space />
     <q-btn v-if="canManage" flat no-caps color="primary" icon="add" label="Add volume" @click="openDialog" />
   </div>
-  <q-table flat bordered :rows="volumes" :columns="columns" row-key="name" :rows-per-page-options="[0]" no-data-label="No volumes are configured." />
+  <q-table class="my-sticky-header-table management-table-full-height" flat bordered hide-pagination
+    :rows="volumes" :columns="columns" row-key="name" :rows-per-page-options="[0]" no-data-label="No volumes are configured." />
   <q-dialog v-model="dialogOpen" :persistent="saving">
     <q-card style="width: 480px; max-width: 95vw">
       <q-form @submit="save">

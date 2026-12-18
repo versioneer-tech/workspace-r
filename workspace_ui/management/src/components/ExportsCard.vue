@@ -21,7 +21,7 @@
               :href="entry.http.catalog_url" target="_blank" rel="noopener noreferrer" :disable="!entry.http.ready" />
           </div>
           <S3CommandButton v-if="entry.s3?.endpoint_url" :endpoint="entry.s3.endpoint_url" :bucket="entry.s3.bucket"
-            :options="commandOptions(entry)" copy-only />
+            :options="commandOptions(entry)" />
           <div v-else-if="entry.state !== 'removing'" class="text-caption q-mt-sm">S3 access is not available.</div>
         </q-item-section>
       </q-item>
@@ -34,7 +34,7 @@ import type { S3Export } from '@/models/models'
 import type { S3CommandOptions } from '@/services/awsCli'
 import S3CommandButton from '@/components/S3CommandButton.vue'
 
-defineProps<{ exports: S3Export[] }>()
+const props = defineProps<{ exports: S3Export[]; username?: string | undefined }>()
 
 function commandOptions(entry: S3Export): S3CommandOptions | undefined {
   if (!entry.s3?.ready || !entry.s3.endpoint_url) return undefined
@@ -45,6 +45,7 @@ function commandOptions(entry: S3Export): S3CommandOptions | undefined {
     bucket: entry.s3.bucket,
     region: entry.s3.region,
     signingId: entry.s3.signing_id,
+    username: props.username,
   }
 }
 </script>

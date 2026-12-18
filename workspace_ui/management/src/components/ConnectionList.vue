@@ -43,6 +43,7 @@
             <div v-if="'issuer_url' in connection" class="connection-endpoint">{{ connection.issuer_url }}</div>
           </q-item-section>
       </template>
+      <slot name="connection-actions" :connection="connection" />
       <CredentialValues
         v-if="connection.ready && connection.credentials"
         :credentials="connection.credentials"
@@ -64,7 +65,10 @@ import CredentialValues from '@/components/CredentialValues.vue'
 const props = defineProps<{ connections: Connection[]; workspaceName: string; flat?: boolean }>()
 
 function downloadName(connection: Connection): string {
-  return [props.workspaceName, connection.type, connection.name].join('-').replace(/[^a-zA-Z0-9._-]/g, '-') + '.kubeconfig'
+  const name = connection.type === 'vcluster' && connection.group && connection.instance
+    ? `${props.workspaceName}.${connection.group}.${connection.instance}`
+    : `${props.workspaceName}-${connection.type}-${connection.name}`
+  return name.replace(/[^a-zA-Z0-9._-]/g, '-') + '.kubeconfig'
 }
 
 function unavailableMessage(connection: Connection): string {

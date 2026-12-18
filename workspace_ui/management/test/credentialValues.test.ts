@@ -6,7 +6,7 @@ import vm from 'node:vm'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { escapeHtml } from '@vue/shared'
 import ts from 'typescript'
-import { createSSRApp } from 'vue'
+import { createSSRApp, defineComponent, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { parse as parseYaml } from 'yaml'
 // @ts-expect-error Node needs the TypeScript file extension.
@@ -69,13 +69,17 @@ test('passes existing YAML and unrecognized payloads through unchanged', () => {
 })
 
 test('the preview and download use the same formatted kubeconfig', async () => {
-  const { descriptor } = parse(readFileSync(new URL('../src/components/CredentialValues.vue', import.meta.url), 'utf8'))
-  const compiled = compileScript(descriptor, { id: 'CredentialValues', inlineTemplate: true }).content
-  const output = ts.transpileModule(compiled, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const require = createRequire(import.meta.url)
-  const exports: Record<string, any> = {}
+  function loadComponent(filename: string, imports: Record<string, unknown>) {
+    const { descriptor } = parse(readFileSync(new URL(`../src/components/${filename}`, import.meta.url), 'utf8'))
+    const compiled = compileScript(descriptor, { id: filename, inlineTemplate: true }).content
+    const output = ts.transpileModule(compiled, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+    const exports: Record<string, any> = {}
+    vm.runInNewContext(output, { exports, require: (name: string) => imports[name] ?? require(name) })
+    return exports.default
+  }
   const downloads: { name: string; text: string }[] = []
-  const imports: Record<string, unknown> = {
+  const credentials = loadComponent('CredentialValues.vue', {
     '@/services/formatKubeconfig': { formatKubeconfig },
     quasar: {
       useQuasar: () => ({ notify: () => {} }),
@@ -84,26 +88,32 @@ test('the preview and download use the same formatted kubeconfig', async () => {
         return true
       },
     },
-  }
-  vm.runInNewContext(output, { exports, require: (name: string) => imports[name] ?? require(name) })
-
-  const payload = JSON.stringify(kubeconfig(source + '\n', false))
-  const downloadName = 'ws-example-vcluster-cluster-admin.kubeconfig'
-  const app = createSSRApp(exports.default, { credentials: { kubeconfig: payload }, downloadName })
-  app.component('q-input', () => null)
-  app.component('q-tooltip', () => null)
-  const actions = new Map<string, () => void | Promise<void>>()
-  app.component('q-btn', (props: { label: string; onClick: () => void | Promise<void> }) => {
-    actions.set(props.label, props.onClick)
-    return null
   })
-  const html = await renderToString(app)
-  const download = actions.get('Download kubeconfig')
-  assert.equal(actions.has('Copy kubeconfig'), false)
-  assert.ok(download)
-  await download()
+  const list = loadComponent('ConnectionList.vue', {
+    '@/components/CredentialValues.vue': { default: credentials },
+  })
+  for (const [group, tokenOnly] of [['cluster-admin', false], ['demo', true]] as const) {
+    const payload = JSON.stringify(kubeconfig(source + '\n', tokenOnly))
+    const app = createSSRApp(list, {
+      workspaceName: 'ws-example',
+      connections: [{ name: `vclusters.vc0.${group}`, type: 'vcluster', ready: true, instance: 'vc0', group, credentials: { kubeconfig: payload } }],
+    })
+    for (const tag of ['q-list', 'q-item', 'q-item-section', 'q-expansion-item', 'q-badge', 'q-input', 'q-tooltip']) {
+      app.component(tag, defineComponent({ setup: (_props, { slots }) => () => h('div', slots.default?.()) }))
+    }
+    const actions = new Map<string, () => void | Promise<void>>()
+    app.component('q-btn', (props: { label: string; onClick: () => void | Promise<void> }) => {
+      actions.set(props.label, props.onClick)
+      return null
+    })
+    const html = await renderToString(app)
+    const download = actions.get('Download kubeconfig')
+    assert.equal(actions.has('Copy kubeconfig'), false)
+    assert.ok(download)
+    await download()
 
-  const expected = formatKubeconfig(payload)
-  assert.ok(html.includes(`<pre>${escapeHtml(expected)}</pre>`))
-  assert.deepEqual(downloads, [{ name: downloadName, text: expected }])
+    const expected = formatKubeconfig(payload)
+    assert.ok(html.includes(`<pre>${escapeHtml(expected)}</pre>`))
+    assert.deepEqual(downloads.pop(), { name: `ws-example.${group}.vc0.kubeconfig`, text: expected })
+  }
 })

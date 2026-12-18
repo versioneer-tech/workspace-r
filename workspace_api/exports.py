@@ -2,14 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from .models import ExportHTTP, ExportS3, ExportSource, S3Export, validate_export_name
 
-AWS_EXPORT_CONFIG_NAME = "datalab-exports.config"
-AWS_EXPORT_CONFIG_PATH = "/workspaces/" + AWS_EXPORT_CONFIG_NAME
+AWS_EXPORT_CONFIG_PATH = "/workspaces/datalab-exports.config"
+
+
+def aws_export_config_name(username: str) -> str:
+    name = re.sub(r"[^a-zA-Z0-9._@-]+", "-", username) or "user"
+    return f"{name}.exports.awsconfig"
 
 
 def aws_export_config(issuer: str, client_id: str) -> str:
@@ -20,10 +25,10 @@ def aws_export_config(issuer: str, client_id: str) -> str:
     lines = ["exec('\\n'.join((", *(json.dumps(line) + "," for line in source.split("\n")), ")))"]
     command = "\n    ".join(lines).replace("\\", "\\\\").replace('"', '\\"')
     return (
-        "# Use the AWS CLI command for your export to supply its endpoint and signing ID.\n"
+        "# Use the AWS CLI command for your export to supply its endpoint, region, and signing ID.\n"
         "[profile datalab-exports]\n"
-        "region = us-east-1\n"
-        "endpoint_url = https://datalab.invalid\n"
+        "region = not.set\n"
+        "endpoint_url = https://datalab.not.set.invalid\n"
         "s3 =\n"
         "    addressing_style = path\n"
         f'credential_process = python3 -I -c "{command}"\n'

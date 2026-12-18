@@ -4,7 +4,7 @@
   </div>
   <q-table
     class="my-sticky-header-table"
-    style="height: calc(100vh - 350px)"
+    style="height: max(180px, calc(100vh - 350px))"
     :rows="requestedBuckets"
     :columns="requestedBucketsColumns"
     row-key="id"
@@ -12,6 +12,7 @@
     flat
     :rows-per-page-options="[0]"
     :pagination="bucketInitialPagination"
+    no-data-label="No bucket requests."
   >
     <template #body-cell-status="props">
       <q-td :props="props">

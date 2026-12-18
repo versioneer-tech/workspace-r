@@ -10,17 +10,23 @@ export interface S3CommandOptions {
   secretAccessKey?: string | undefined
   sessionToken?: string | undefined
   signingId?: string | undefined
+  username?: string | undefined
+}
+
+export function bucketConnectionSettings(connection: Connection) {
+  const { endpoint, region, credentials } = connection
+  const accessKeyId = credentials?.AWS_ACCESS_KEY_ID
+  const secretAccessKey = credentials?.AWS_SECRET_ACCESS_KEY
+  if (!connection.ready || connection.resolution_error || !endpoint || !accessKeyId || !secretAccessKey) return undefined
+  return {
+    endpoint, region, accessKeyId, secretAccessKey, sessionToken: credentials?.AWS_SESSION_TOKEN,
+  }
 }
 
 export function bucketCommandOptions(bucket: string, connections: readonly Connection[]): S3CommandOptions | undefined {
-  const connection = connections.find(connection => connection.ready && !connection.resolution_error && connection.endpoint
-    && connection.credentials?.AWS_ACCESS_KEY_ID && connection.credentials.AWS_SECRET_ACCESS_KEY)
-  if (!connection?.endpoint || !connection.credentials) return undefined
-  return {
-    mode: 'bucket', endpoint: connection.endpoint, region: connection.region, bucket,
-    accessKeyId: connection.credentials.AWS_ACCESS_KEY_ID,
-    secretAccessKey: connection.credentials.AWS_SECRET_ACCESS_KEY,
-    sessionToken: connection.credentials.AWS_SESSION_TOKEN,
+  for (const connection of connections) {
+    const settings = bucketConnectionSettings(connection)
+    if (settings) return { mode: 'bucket', bucket, ...settings }
   }
 }
 
@@ -41,11 +47,13 @@ export function awsCliCommand(settings: S3CommandOptions): string {
   httpsUrl(settings.endpoint)
   const command = ['aws', 's3', 'ls', shellQuote(`s3://${settings.bucket}/`), '--endpoint-url', shellQuote(settings.endpoint)]
   if (settings.mode === 'public') return [...command, '--no-sign-request'].join(' ')
-  if (settings.region) command.push('--region', shellQuote(settings.region))
+  const region = settings.region || (settings.mode === 'private' ? 'us-east-1' : undefined)
+  if (region) command.push('--region', shellQuote(region))
   if (settings.mode === 'private') {
     if (!settings.signingId) throw new Error('The export signing ID is not available.')
+    const user = settings.username?.replace(/[^a-zA-Z0-9._@-]+/g, '-') || 'user'
     return [
-      'AWS_CONFIG_FILE=./datalab-exports.config', 'AWS_SHARED_CREDENTIALS_FILE=/dev/null',
+      `AWS_CONFIG_FILE=./${user}.exports.awsconfig`, 'AWS_SHARED_CREDENTIALS_FILE=/dev/null',
       `DATALAB_S3_SIGNING_ID=${shellQuote(settings.signingId)}`,
       ...command, '--profile', 'datalab-exports',
     ].join(' ')
@@ -66,17 +74,15 @@ function configLine(key: string, value: string): string {
   return `${key} = ${value}`
 }
 
-export function awsConfigDownload(settings: S3CommandOptions): { filename: string; data: string; mimeType: string } {
-  if (!settings.endpoint || !settings.bucket) throw new Error('S3 endpoint and bucket are required.')
+export function awsConfigDownload(workspaceName: string, connection: Connection): { filename: string; data: string; mimeType: string } {
+  const settings = bucketConnectionSettings(connection)
+  if (!settings) throw new Error('S3 bucket credentials are not available.')
   httpsUrl(settings.endpoint)
-  if (settings.mode !== 'bucket' || !settings.accessKeyId || !settings.secretAccessKey) {
-    throw new Error('S3 bucket credentials are not available.')
-  }
-  const filename = settings.bucket.replace(/[^a-zA-Z0-9._-]/g, '-') + '-aws'
+  const filename = workspaceName.replace(/[^a-zA-Z0-9._-]/g, '-') + '.awsconfig'
   const profileSettings = settings.region ? [configLine('region', settings.region)] : []
   profileSettings.push(configLine('aws_access_key_id', settings.accessKeyId), configLine('aws_secret_access_key', settings.secretAccessKey))
   if (settings.sessionToken) profileSettings.push(configLine('aws_session_token', settings.sessionToken))
   const config = configTemplate.replace(/\{\{(endpoint|profileSettings)\}\}/g,
     (_match, field: string) => field === 'endpoint' ? settings.endpoint : profileSettings.join('\n'))
-  return { filename: `${filename}.config`, data: config, mimeType: 'text/plain;charset=utf-8' }
+  return { filename, data: config, mimeType: 'text/plain;charset=utf-8' }
 }

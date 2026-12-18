@@ -13,8 +13,9 @@
     Stores are disabled for this cluster.
   </q-banner>
 
-  <q-table class="my-sticky-header-table" style="height: calc(100vh - 330px)"
-    :rows="myStores" :columns="columns" row-key="name" flat bordered :rows-per-page-options="[0]">
+  <q-table class="my-sticky-header-table management-table-full-height"
+    :rows="myStores" :columns="columns" row-key="name" flat bordered :rows-per-page-options="[0]"
+    no-data-label="No stores are configured.">
     <template #body-cell-backups="props">
       <q-td :props="props">{{ props.row.backups ? 'Enabled' : 'Disabled' }}</q-td>
     </template>

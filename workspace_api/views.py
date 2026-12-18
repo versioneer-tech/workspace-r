@@ -31,7 +31,7 @@ from slugify import slugify
 
 from workspace_api import app, config, templates
 
-from .exports import AWS_EXPORT_CONFIG_NAME, AWS_EXPORT_CONFIG_PATH, aws_export_config, export_inventory
+from .exports import AWS_EXPORT_CONFIG_PATH, aws_export_config, aws_export_config_name, export_inventory
 from .exports import http_url as _http_url
 from .models import (
     EXPORT_NAME_PATTERN,
@@ -424,10 +424,11 @@ def download_aws_export_config(request: Request) -> Response:
         if len(logins) != 1:
             raise HTTPException(status_code=HTTPStatus.CONFLICT, detail="Cannot select a single S3 export login for this issuer")
     issuer, client_id = logins.pop()
+    filename = aws_export_config_name(request.state.user.get("username") or "")
     return Response(
         aws_export_config(issuer, client_id),
         media_type="text/plain",
-        headers={"Content-Disposition": f'attachment; filename="{AWS_EXPORT_CONFIG_NAME}"', "Cache-Control": "no-store"},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
     )
 
 

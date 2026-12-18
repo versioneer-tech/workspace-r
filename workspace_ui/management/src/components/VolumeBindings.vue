@@ -4,7 +4,7 @@
     <q-space />
     <q-btn v-if="canManage" flat no-caps color="primary" icon="add" label="Add volume binding" @click="openDialog" />
   </q-card-section>
-  <q-table flat hide-bottom :rows="rows" :columns="columns" row-key="name" :rows-per-page-options="[0]" no-data-label="No volume bindings are configured.">
+  <q-table flat hide-pagination :rows="rows" :columns="columns" row-key="name" :rows-per-page-options="[0]" no-data-label="No volume bindings are configured.">
     <template #body-cell-actions="cell">
       <q-td :props="cell">
         <q-btn v-if="canManage" flat no-caps color="negative" label="Remove binding" :disable="cell.row.removing || saving" @click="removing = cell.row.name" />

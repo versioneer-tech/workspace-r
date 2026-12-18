@@ -43,13 +43,13 @@ signing in.
 On Linux or macOS, install the AWS CLI and Python 3.10 or later as `python3`.
 
 1. In the profile menu, select **Download AWS config for exports**.
-   Keep `datalab-exports.config` for all exports in the same Keycloak realm.
+   Keep `<username>.exports.awsconfig` for all exports in the same Keycloak realm.
 2. Select the copy icon next to the S3 address. Run the command from the
    download directory. If you moved the file, adjust `AWS_CONFIG_FILE`.
 3. When prompted, open the URL, enter the code, and sign in with the account
    that has access. The command lists the files in the export.
 
-The command supplies the export's endpoint and signing ID. The config runs
+The command supplies the export's endpoint, signing region, and signing ID. The config runs
 a Python helper through [`credential_process`](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sourcing-external.html)
 and contains no token or client secret. [Scripts and agents](workspace-tokens.md#private-s3-exports)
 can use the same config with a token file.
@@ -66,16 +66,17 @@ the helper uses its `s3/` subdirectory. You must own the directory (mode
 
 ### Buckets with access keys
 
-Select **Download AWS config** on the bucket row. The file and the copied
+Expand **primary** under **Buckets** and select **Download AWS config**.
+The file is named `<workspace-name>.awsconfig`. The file and the copied
 AWS CLI command both contain your keys. Keep them out of shared clipboards,
 shell history, and logs.
 
-Run these commands from the download directory. Replace `imagery` with your
-bucket name.
+Run these commands from the download directory. Replace `ws-alice` and `imagery`
+with your workspace and bucket names.
 
 ```bash
-chmod 600 imagery-aws.config
-AWS_CONFIG_FILE=./imagery-aws.config AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+chmod 600 ws-alice.awsconfig
+AWS_CONFIG_FILE=./ws-alice.awsconfig AWS_SHARED_CREDENTIALS_FILE=/dev/null \
   aws --profile default s3 ls s3://imagery/
 ```
 

@@ -6,7 +6,8 @@
     <q-btn v-if="canManage" flat no-caps color="primary" icon="add" label="Add export"
       :disable="saving || exports.filter(entry => entry.source).length >= 20" @click="openCreate" />
   </div>
-  <q-table flat bordered :rows="exports" :columns="columns" row-key="name" hide-bottom :rows-per-page-options="[0]"
+  <q-table class="my-sticky-header-table management-table-full-height" flat bordered hide-pagination
+    :rows="exports" :columns="columns" row-key="name" :rows-per-page-options="[0]"
     no-data-label="No exports are configured.">
     <template #body-cell-source="props">
       <q-td :props="props">{{ props.row.source ? 's3://' + props.row.source.bucket + '/' + props.row.source.prefix : '—' }}</q-td>

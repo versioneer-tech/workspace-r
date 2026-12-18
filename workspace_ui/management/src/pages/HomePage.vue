@@ -52,7 +52,7 @@
         :stores="ws.datalab.stores" :connections="connections"
         :workspace-name="ws.name" :can-read-credentials="canSeeConnections"
       />
-      <ExportsCard v-if="ws.datalab?.available && ws.datalab.exports?.length" :exports="ws.datalab.exports" />
+      <ExportsCard v-if="ws.datalab?.available && ws.datalab.exports?.length" :exports="ws.datalab.exports" :username="ws.user?.name" />
       <q-card v-if="canSeeConnections && virtualClusters.length" class="q-mb-md">
         <q-card-section class="row items-center q-py-sm">
           <div class="text-subtitle1">Virtual clusters</div>

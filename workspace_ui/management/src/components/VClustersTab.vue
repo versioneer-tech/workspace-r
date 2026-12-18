@@ -10,7 +10,7 @@
       <q-btn v-if="canManage" color="primary" flat no-caps icon="add" label="Add access profile" @click="openDialog(cluster.name)" />
     </q-card-section>
     <q-table
-      flat hide-bottom
+      flat hide-pagination
       :rows="cluster.groups" :columns="columns" row-key="name"
       :rows-per-page-options="[0]" no-data-label="No additional access profiles are configured."
     />

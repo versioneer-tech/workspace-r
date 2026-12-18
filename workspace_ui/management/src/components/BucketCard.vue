@@ -22,20 +22,39 @@
     </q-list>
     <template v-if="canReadCredentials">
       <q-separator />
-      <ConnectionList v-if="connections.length" :connections="connections" :workspace-name="workspaceName" />
+      <ConnectionList v-if="connections.length" :connections="connections" :workspace-name="workspaceName">
+        <template #connection-actions="{ connection }">
+          <div v-if="bucketConnectionSettings(connection)" class="q-px-md q-pt-sm">
+            <q-btn class="s3-action" outline no-caps icon="download" label="Download AWS config"
+              @click="downloadConfig(connection)" />
+          </div>
+        </template>
+      </ConnectionList>
       <div v-else class="q-pa-md text-grey-7">S3 credentials are not published yet.</div>
     </template>
   </q-card>
 </template>
 
 <script setup lang="ts">
+import { exportFile, useQuasar } from 'quasar'
 import type { BucketNew, Connection } from '@/models/models'
 import ConnectionList from '@/components/ConnectionList.vue'
 import S3CommandButton from '@/components/S3CommandButton.vue'
-import { bucketCommandOptions } from '@/services/awsCli'
+import { awsConfigDownload, bucketCommandOptions, bucketConnectionSettings } from '@/services/awsCli'
 const props = defineProps<{ buckets: BucketNew[]; connections: Connection[]; workspaceName: string; canReadCredentials: boolean }>()
+const $q = useQuasar()
 
 const commandOptions = (bucket: string) => bucketCommandOptions(bucket, props.connections)
+
+function downloadConfig(connection: Connection) {
+  try {
+    const { filename, data, mimeType } = awsConfigDownload(props.workspaceName, connection)
+    const result = exportFile(filename, data, { mimeType })
+    if (result !== true) throw result
+  } catch {
+    $q.notify({ type: 'negative', message: 'Could not download the AWS config.' })
+  }
+}
 </script>
 
 <style scoped>
