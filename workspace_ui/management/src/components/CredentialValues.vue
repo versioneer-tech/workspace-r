@@ -4,7 +4,13 @@
       <q-btn class="q-mb-sm" outline no-caps icon="download" label="Download kubeconfig" @click="download" />
       <details class="q-mb-md configuration-preview">
         <summary>Show kubeconfig</summary>
-        <pre>{{ kubeconfig }}</pre>
+        <div class="column configuration-content">
+          <q-btn class="self-end q-mt-xs q-mr-xs" flat round dense size="sm" icon="content_copy" aria-label="Copy kubeconfig"
+            @click="copy(kubeconfig, 'Kubeconfig')">
+            <q-tooltip>Copy kubeconfig</q-tooltip>
+          </q-btn>
+          <pre>{{ kubeconfig }}</pre>
+        </div>
       </details>
     </template>
     <q-input
@@ -76,14 +82,17 @@ function download() {
   padding: 8px 0;
 }
 
-.configuration-preview pre {
+.configuration-content {
+  border: 1px solid currentColor;
+}
+
+.configuration-content pre {
   max-height: 24rem;
   overflow: auto;
   margin: 0;
-  padding: 12px;
+  padding: 0 12px 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  border: 1px solid currentColor;
   font-size: 12px;
 }
 </style>

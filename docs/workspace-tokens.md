@@ -37,7 +37,7 @@ DATALAB_CLIENT_SECRET_FILE=/private/workspace-client-secret \
 The client secret identifies the application. Your browser login determines
 which user kubectl acts as. The helper reuses and renews that login for the
 same issuer, client, and scopes. See [how to switch accounts](#refresh-the-browser-login-once)
-or the [provider guide to scopes and caching](https://provider-datalab.versioneer.at/1.0.0-rc.6/how-to-guides/vcluster-access/#human-access).
+or the [provider guide to scopes and caching](https://provider-datalab.versioneer.at/latest/how-to-guides/vcluster-access/#human-access).
 
 ## Agent access
 
@@ -127,6 +127,8 @@ If login fails or kubectl returns `Forbidden`, see [troubleshooting](operations.
 
 ### Private S3 exports
 
+For an agent that only reads `project-a`, [issue a token](#agent-access)
+with the scope `ws-alice:s3_project-a` in place of the virtual cluster scope.
 Download the [shared AWS config](workspace-management.md#private-export-login).
 In the agent's shell, switch to the download directory, set these variables,
 and run the command from the export row.

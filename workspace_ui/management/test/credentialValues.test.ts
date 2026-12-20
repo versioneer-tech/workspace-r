@@ -69,7 +69,7 @@ test('passes existing YAML and unrecognized payloads through unchanged', () => {
   }
 })
 
-test('the preview, download and kubectl command use the selected profile', async () => {
+test('the preview, clipboard, download and kubectl command use the selected profile', async () => {
   const require = createRequire(import.meta.url)
   function loadComponent(filename: string, imports: Record<string, unknown>) {
     const { descriptor } = parse(readFileSync(new URL(`../src/components/${filename}`, import.meta.url), 'utf8'))
@@ -115,12 +115,13 @@ test('the preview, download and kubectl command use the selected profile', async
     })
     const html = await renderToString(app)
     const download = actions.get('Download kubeconfig')
-    assert.equal(actions.has('Copy kubeconfig'), false)
+    const copyKubeconfig = actions.get('Copy kubeconfig')
     const copyCommand = actions.get('Copy kubectl command')
     assert.ok(download)
+    assert.ok(copyKubeconfig)
     assert.ok(copyCommand)
     await download()
-    await copyCommand()
+    await copyKubeconfig()
 
     const expected = formatKubeconfig(payload)
     assert.ok(html.includes(`<pre>${escapeHtml(expected)}</pre>`))
@@ -128,6 +129,8 @@ test('the preview, download and kubectl command use the selected profile', async
     assert.equal(html.includes(`<code>ws-example:vclusters_vc0_${group}</code>`), tokenOnly)
     const filename = `ws-example.${group}.vc0.kubeconfig`
     assert.deepEqual(downloads.pop(), { name: filename, text: expected })
+    assert.equal(clipboard.pop(), expected)
+    await copyCommand()
     const tokenFile = tokenOnly ? 'DATALAB_ACCESS_TOKEN_FILE="/path/to/profile.token" ' : ''
     assert.equal(clipboard.pop(), `${tokenFile}kubectl --kubeconfig ./${filename} get pods`)
   }

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 226" width="680" height="226"
+     role="img" aria-labelledby="title description">
+  <title id="title">One workspace with both providers</title>
+  <desc id="description">Requests go through the OpenID Connect gateway to workspaceR.
+    The API writes requested changes and reads status for the Storage and Datalab
+    resources named ws-alice through the Kubernetes API.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+      <path d="M0 0 6 3 0 6Z" fill="#435a70"/>
+    </marker>
+  </defs>
+  <g stroke="#90a5b7" fill="#f3f6f9">
+    <rect x="1" y="1" width="184" height="54" rx="6"/>
+    <rect x="234" y="1" width="184" height="54" rx="6"/>
+    <rect x="467" y="1" width="212" height="54" rx="6" fill="#354a5f"/>
+    <rect x="1" y="120" width="678" height="105" rx="6"/>
+    <rect x="17" y="164" width="314" height="45" rx="4" fill="white"/>
+    <rect x="349" y="164" width="314" height="45" rx="4" fill="white"/>
+  </g>
+  <g stroke="#435a70" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M185 28H231"/>
+    <path d="M418 28H464"/>
+    <path d="M491 55V117"/>
+    <path d="M655 120V58"/>
+  </g>
+  <g font-family="Arial, sans-serif" font-size="17" text-anchor="middle" fill="#23374b">
+    <text x="93" y="34">Web UI or script</text>
+    <text x="326" y="34">OIDC gateway</text>
+    <text x="573" y="34" fill="white" font-weight="bold">workspaceR API</text>
+    <text x="478" y="93" text-anchor="end">Request changes</text>
+    <text x="573" y="93">Read status</text>
+    <text x="340" y="149" font-weight="bold">Kubernetes API</text>
+    <text x="174" y="193">Storage <tspan font-family="monospace">ws-alice</tspan></text>
+    <text x="506" y="193">Datalab <tspan font-family="monospace">ws-alice</tspan></text>
+  </g>
+</svg>

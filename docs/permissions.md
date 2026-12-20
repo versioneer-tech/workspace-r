@@ -71,7 +71,8 @@ Check the connection's `resolution_error` if credentials are missing.
 
 ## S3 exports
 
-Public exports accept unsigned reads. For a private export, the
+Public exports accept unsigned reads. For a private export,
+[grant the recipient access](workspace-management.md#share-a-private-export) first. The
 [AWS CLI browser login](workspace-management.md#private-export-login)
 can cover several exports. The helper accepts only export roles for the
 workspace. A [delegated token](workspace-tokens.md#private-s3-exports)

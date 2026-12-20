@@ -19,10 +19,16 @@ open **Data Browsing** when it shows **Ready** or **Read-only**.
 | Service | What to use |
 | --- | --- |
 | Virtual cluster | Choose the kubeconfig for [browser login](workspace-tokens.md#human-login) or [a token file](workspace-tokens.md#headless-kubectl). |
-| PostgreSQL | Enter the host, port, user, password, and database. Outside the cluster, use `host_external` if available. |
-| Valkey | Set the host, port, user, password, and database in a Redis-compatible client. Add the configured prefix to each key. |
+| PostgreSQL | Enter the host, port, user, and password. Choose a database from `names`. Outside the cluster, use `host_external` if available. |
+| Valkey | Enter the user and password in a Redis-compatible client. If the host and port are missing, ask the operator for the [Valkey endpoint](https://provider-datalab.versioneer.at/latest/how-to-guides/usage_concepts/#valkey). Add the configured prefix to each key. |
 | S3 bucket | Use the [AWS CLI](#buckets-with-access-keys) or enter the endpoint, region, access keys, and any session token in your client. |
 | S3 export | Select **Browse files** or **STAC catalog** if available. For S3 clients, use the [AWS CLI](#aws-cli-access) or the [export connection fields](permissions.md#s3-exports). |
+
+In this example, expand **pg0** under **Stores** and select `analytics`
+in your client. The [PostgreSQL connection](https://provider-datalab.versioneer.at/latest/how-to-guides/usage_concepts/#postgresql)
+defaults to the administrative database `postgres`.
+
+![Sample PostgreSQL connection with dbname set to postgres and analytics listed under names](imgs/postgres.png)
 
 Test the connection by reading a file, querying the database, or listing
 Pods. Addresses ending in `.svc` require access to the cluster network.
@@ -99,12 +105,29 @@ Only global API admins can create or delete workspaces.
 To delete a workspace, select **Delete workspace** on the list and confirm.
 This requests deletion of its Storage and Datalab resources.
 
+## Choose how to share data
+
+| Who needs access? | What to use |
+| --- | --- |
+| A colleague who works on the whole project | [Workspace membership](#members) |
+| Another workspace that needs read and write access to a bucket | [Linked bucket](#request-access-to-another-workspaces-bucket) |
+| A partner who only needs to read selected files | [Private export](#share-a-private-export) |
+| Anyone, without signing in | [Public export](#exports) |
+| An agent that needs temporary read access to one private export | [Scoped token](workspace-tokens.md#private-s3-exports) |
+
 ## Members
+
+Both `user` and `admin` members can read service credentials and the
+workspace client secret. Datalab members also receive the `cluster-admin`
+profile for each virtual cluster. Use an [export](#exports) if someone
+only needs to read files.
 
 Under **Management → Members**, select **Add Member**. Enter the username,
 choose `user` or `admin`, and confirm with **Add Member**.
 
 To change a role, edit the table and select **Save**. The owner's role is fixed.
+
+![Management shows the owner, a member with the user role, and the Add Member button](imgs/members.png)
 
 ## Buckets
 
@@ -116,13 +139,16 @@ bucket and request access. Confirm with **Add Bucket**.
 
 ### Request access to another workspace's bucket
 
+The web interface requests `ReadWrite` access for your workspace. If you
+only need to read selected files, ask the owner for a [private export](#share-a-private-export).
+
 1. Open **Management → Buckets → Linked Buckets**.
 2. Enable **Show all available buckets** and select **Request bucket access**
    next to the bucket.
 3. Check **Linked Buckets** for the owner's decision.
 
-Admins of the owning workspace can grant, deny, or revoke access under
-**Management → Requested Buckets**.
+Admins of the owning workspace can review the **Workspace** and **Permission**
+columns under **Management → Requested Buckets**, then grant, deny, or revoke access.
 
 ### Set lifecycle rules
 
@@ -133,8 +159,15 @@ Select **Apply**, then **Save**.
 ## Exports
 
 A workspace admin can create up to 20 read-only exports. For example,
-share the `2026/` prefix of the `imagery` bucket as `project-a`. Recipients
-can then read `s3://imagery/2026/map.tif` at `s3://project-a/map.tif`.
+in `ws-alice`, share the `2026/` prefix of the `imagery` bucket as `project-a`.
+
+| Who reads the file | S3 address |
+| --- | --- |
+| Your team | `s3://imagery/2026/map.tif` |
+| Export recipient | `s3://project-a/map.tif` |
+
+Check that the workspace can read the source. The export includes every
+file under the prefix, even if the STAC catalog lists only some of them.
 
 1. Open **Management → Exports** and select **Add export**.
 2. Enter the [export name](#api-data-and-names) and source bucket. Leave **Source prefix** empty
@@ -145,6 +178,32 @@ can then read `s3://imagery/2026/map.tif` at `s3://project-a/map.tif`.
    be able to read the files without signing in.
 5. Select **Add export** and check the dashboard for the available links
    and [AWS CLI command](#aws-cli-access).
+
+For a public export, test the **Browse files** link in a browser where
+you are signed out. For a [private export](#share-a-private-export),
+grant access to each external recipient.
+
+![Add export form for project-a with source imagery/2026/, catalog.parquet, and Public off](imgs/export.png)
+
+### Share a private export
+
+People outside the workspace need the `s3_<export>` role on the workspace
+client in Keycloak. They can read the export without becoming members.
+
+1. For `project-a`, assign the recipient the `s3_project-a` role on the
+   `ws-alice` client. If you lack [role-mapping permission](https://provider-datalab.versioneer.at/latest/how-to-guides/s3-exports/#grant-john-access),
+   ask the platform operator to assign it.
+2. When **Browse files** is available on the dashboard, send the recipient
+   its link. Ask them to sign in with their own account and open `map.tif`.
+3. For S3 access, the recipient can use the [AWS CLI](#private-export-login).
+   If the export is missing from their dashboard, check the
+   [token roles and audiences](permissions.md#s3-exports).
+
+To end one recipient's access, remove their role mapping in Keycloak.
+[Issued tokens](workspace-tokens.md#expiry-logout-and-revocation) can
+still work until they expire.
+
+### Remove an export
 
 To change the source, create an export with a new name. To remove an export,
 select **Remove**, type its name, and confirm with **Remove export**.
@@ -164,15 +223,26 @@ do not isolate users. Scheduled backups require CSI snapshot support.
 
 ## Virtual clusters
 
+Access profiles apply to an existing virtual cluster. New workspaces
+start without one unless the platform operator sets [`USE_VCLUSTER=true`](operations.md#configuration)
+to create `vc0`. If your workspace has no cluster, ask the operator to
+[add one to the Datalab](https://provider-datalab.versioneer.at/latest/how-to-guides/vcluster/).
+Workspace owners with permission to update the Datalab through the host
+API can also do this.
+
 1. Under **Management → Vclusters**, select **Add access profile** for the cluster.
 2. Enter a profile name and namespace. Choose `view`, `edit`, or `admin`
    and confirm with **Add access profile**.
 3. When the profile is ready, select its scope for [browser login](workspace-tokens.md#human-login)
    or download its kubeconfig for [headless kubectl](workspace-tokens.md#headless-kubectl).
 
-Access depends on the [profile role](permissions.md#credentials) and Kubernetes
-bindings. Removing a profile blocks new downloads. Issued tokens can still
-work until they expire.
+The [profile role](permissions.md#credentials) and Kubernetes bindings
+limit what a token can do. Adding a namespace profile leaves members'
+existing cluster administrator access in place.
+
+To remove an additional profile, select **Remove** and confirm with
+**Remove access profile**. This blocks new downloads. Issued tokens can
+still work until they expire.
 
 ## Volumes
 
@@ -206,7 +276,7 @@ or digit.
 | Bucket | 3–30 | Letter or digit |
 | Volume | 1–30 | Letter |
 | Binding target namespace and PVC | 1–63 | Letter |
-| [Export](https://provider-datalab.versioneer.at/1.0.0-rc.6/how-to-guides/s3-exports/#virtual-exports) | 3–40 | Letter |
+| [Export](https://provider-datalab.versioneer.at/latest/how-to-guides/s3-exports/#virtual-exports) | 3–40 | Letter |
 
 For API requests, see the [installed schema](api.md) and
 [connection selectors](permissions.md#select-connections).

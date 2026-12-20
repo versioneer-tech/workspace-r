@@ -1,6 +1,9 @@
 # Platform operations
 
-## Deploy workspace-r
+<!-- markdownlint-disable-next-line MD033 -->
+<a id="deploy-workspace-r"></a>
+
+## Deploy workspaceR
 
 1. In your Kubernetes cluster, install [Provider Storage](https://github.com/versioneer-tech/provider-storage)
    for buckets, [Provider Datalab](https://github.com/versioneer-tech/provider-datalab)
@@ -144,7 +147,7 @@ PKCE, and the optional `s3_exports` scope. Set `issuerURL` (HTTPS),
 `exportLoginClientId`, and `s3ExportsScopeRef.name` under `data.iam` in a
 labeled Datalab EnvironmentConfig. If several clients or realms are listed,
 the user's issuer must match exactly one login client. See the
-[provider setup](https://github.com/versioneer-tech/provider-datalab/blob/1.0.0-rc.8/docs/how-to-guides/installation.md#shared-s3-export-scope).
+[provider setup](https://provider-datalab.versioneer.at/latest/how-to-guides/installation/#shared-s3-export-scope).
 
 ## Provider readiness
 

@@ -1,7 +1,7 @@
 # Copyright 2026, EOX (https://eox.at) and Versioneer (https://versioneer.at)
 # SPDX-License-Identifier: Apache-2.0
 
-site_name: workspace-r
+site_name: workspaceR
 strict: true
 site_url: https://workspace-r.versioneer.at/
 repo_url: https://github.com/versioneer-tech/workspace-r

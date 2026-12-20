@@ -1,13 +1,15 @@
 # Architecture
 
-The web UI and HTTP clients reach workspace-r through an OpenID Connect
-gateway. Keycloak issues tokens, and the gateway validates them.
+The web UI and HTTP clients reach workspaceR through an OpenID Connect
+(OIDC) gateway. Keycloak issues tokens, and the gateway validates them.
 The API checks the audience and [roles](permissions.md) on each workspace
 request. It keeps no login sessions.
 
 The API uses a Kubernetes ServiceAccount or kubeconfig to read and update
 resources. Either provider can run alone. When a `Storage` resource and a
 `Datalab` resource have the same name, they appear as one workspace.
+
+[![The gateway routes requests to workspaceR. The API reads and updates the Storage and Datalab resources named ws-alice through the Kubernetes API.](imgs/architecture.svg)](imgs/architecture.svg)
 
 | Provider | Resources |
 | --- | --- |
