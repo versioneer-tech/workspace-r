@@ -92,10 +92,12 @@ def test_group_creation_rejects_non_namespace_roles(client: TestClient, vcluster
 
 
 @pytest.mark.parametrize("role", ["ws_access", "ws_api"])
-def test_only_workspace_admins_can_add_groups(client: TestClient, vcluster_api, role: str) -> None:
+def test_only_workspace_admins_can_manage_groups(client: TestClient, vcluster_api, role: str) -> None:
     response = client.post(
         "/workspaces/ws-alice/vclusters/vc0/groups", json={"namespace": "analysis", "role": "edit"}, headers=_headers(role)
     )
+    assert response.status_code == 403
+    response = client.delete("/workspaces/ws-alice/vclusters/vc0/groups/namespace-demo", headers=_headers(role))
     assert response.status_code == 403
     vcluster_api.get.assert_not_called()
     vcluster_api.patch.assert_not_called()
@@ -118,16 +120,44 @@ def test_group_creation_rejects_duplicate_or_reserved_group_name(client: TestCli
     vcluster_api.patch.assert_not_called()
 
 
+def test_group_creation_waits_for_removed_profile_to_disappear_from_status(client: TestClient, vcluster_api) -> None:
+    vcluster_api.get.return_value.status = {"connections": [{"type": "vcluster", "instance": "vc1", "group": "demo"}]}
+    response = client.post(
+        "/workspaces/ws-alice/vclusters/vc1/groups", json={"name": "demo", "namespace": "demo", "role": "edit"}, headers=_headers()
+    )
+    assert response.status_code == 409
+    vcluster_api.patch.assert_not_called()
+
+
 def test_group_creation_rejects_unknown_instance(client: TestClient, vcluster_api) -> None:
     response = client.post("/workspaces/ws-alice/vclusters/vc9/groups", json={"namespace": "analysis", "role": "edit"}, headers=_headers())
     assert response.status_code == 404
     vcluster_api.patch.assert_not_called()
 
 
-def test_group_creation_reports_concurrent_configuration_change(client: TestClient, vcluster_api) -> None:
+def test_group_mutations_report_concurrent_configuration_changes(client: TestClient, vcluster_api) -> None:
     vcluster_api.patch.side_effect = ApiException(status=422)
     response = client.post("/workspaces/ws-alice/vclusters/vc0/groups", json={"namespace": "analysis", "role": "edit"}, headers=_headers())
     assert response.status_code == 409
+    response = client.delete("/workspaces/ws-alice/vclusters/vc0/groups/namespace-demo", headers=_headers())
+    assert response.status_code == 409
+
+
+@pytest.mark.parametrize("instance, name", [("vc0", "cluster-admin"), ("vc0", "missing"), ("vc9", "namespace-demo")])
+def test_group_removal_requires_an_existing_additional_profile(client: TestClient, vcluster_api, instance: str, name: str) -> None:
+    response = client.delete(f"/workspaces/ws-alice/vclusters/{instance}/groups/{name}", headers=_headers())
+    assert response.status_code == 404
+    vcluster_api.patch.assert_not_called()
+
+
+def test_group_removal_supports_provider_declared_names(client: TestClient, vcluster_api) -> None:
+    instance = "v" * 63
+    name = "g" * 40
+    settings = {"groups": [{"name": name, "namespace": "demo", "role": "view"}]}
+    vcluster_api.get.return_value.spec["vclusters"][instance] = settings
+    response = client.delete(f"/workspaces/ws-alice/vclusters/{instance}/groups/{name}", headers=_headers())
+    assert response.status_code == 204
+    assert vcluster_api.patch.call_args.kwargs["body"][1] == {"op": "add", "path": f"/spec/vclusters/{instance}/groups", "value": []}
 
 
 def test_normal_workspace_uses_published_vcluster_profiles(client: TestClient, vcluster_api) -> None:

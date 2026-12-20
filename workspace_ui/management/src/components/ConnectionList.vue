@@ -11,7 +11,8 @@
           <div v-if="connection.region" class="text-caption q-px-sm">Region: {{ connection.region }}</div>
           <div v-if="connection.bucket" class="text-caption q-px-sm">Bucket: {{ connection.bucket }}</div>
           <div v-if="connection.expiration" class="text-caption q-px-sm">Expires: {{ connection.expiration }}</div>
-          <CredentialValues v-if="connection.ready && connection.credentials" :credentials="connection.credentials" :download-name="downloadName(connection)" />
+          <CredentialValues v-if="connection.ready && connection.credentials" :credentials="connection.credentials"
+            :download-name="downloadName(connection)" :copy-kubectl="connection.type === 'vcluster'" />
           <div v-else class="q-pa-md text-grey-7">{{ unavailableMessage(connection) }}</div>
           <div v-if="connection.type === 'vcluster' && connection.endpoint" class="connection-endpoint q-px-md q-pb-md">
             {{ connection.endpoint }}
@@ -48,6 +49,7 @@
         v-if="connection.ready && connection.credentials"
         :credentials="connection.credentials"
         :download-name="downloadName(connection)"
+        :copy-kubectl="connection.type === 'vcluster'"
       />
       <div v-else class="q-pa-md text-grey-7">{{ unavailableMessage(connection) }}</div>
       <div v-if="connection.type === 'vcluster' && connection.endpoint" class="connection-endpoint q-px-md q-pb-md">

@@ -6,6 +6,8 @@ import vm from 'node:vm'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import { createRenderer, defineComponent, h, nextTick } from 'vue'
+// @ts-expect-error Node needs the TypeScript file extension.
+import * as vclusterGroups from '../src/services/vclusterGroups.ts'
 
 const require = createRequire(import.meta.url)
 
@@ -22,14 +24,17 @@ function mountTab(file: string, props: Record<string, unknown>, canManage = true
   const notifications: any[] = []
   let rejectSave = false
   const updates: any[] = []
-  const api = Object.fromEntries(['saveMembers', 'saveBuckets', 'saveStores', 'createExport', 'removeExport'].map(method => [method, async (...args: any[]) => {
+  const methods = ['saveMembers', 'saveBuckets', 'saveStores', 'createExport', 'removeExport', 'removeVClusterGroup']
+  const api = Object.fromEntries(methods.map(method => [method, async (...args: any[]) => {
     requests.push({ method, args })
     if (rejectSave) throw new Error('Save failed')
     if (method === 'createExport') return { ...args[1], ready: false, state: 'preparing' }
   }]))
   const modules: Record<string, any> = {
     quasar: { useQuasar: () => ({ notify: (message: any) => notifications.push(message) }) },
+    '@/components/VolumeBindings.vue': { default: defineComponent({ render: () => null }) },
     '@/services/api': api,
+    '@/services/vclusterGroups': vclusterGroups,
     '@/stores/userStore': { useUserStore: () => ({ canManageMembers: canManage, canManageBuckets: canManage, canManageStores: canManage,
       hasPermission: (permission: string) => permissions?.includes(permission) ?? canManage }) },
   }
@@ -64,13 +69,14 @@ function mountTab(file: string, props: Record<string, unknown>, canManage = true
     },
     remove: node => { if (node.parent) node.parent.children = node.parent.children.filter(child => child !== node) },
   })
-  const app = renderer.createApp(component, { ...props, 'onUpdate:exports': (value: any[]) => updates.push(value) })
+  const addUpdate = (value: any[]) => updates.push(value)
+  const app = renderer.createApp(component, { ...props, 'onUpdate:exports': addUpdate, 'onUpdate:vclusters': addUpdate })
   for (const tag of ['q-space', 'q-btn', 'q-icon', 'q-table', 'q-input', 'q-select', 'q-toggle', 'q-checkbox', 'q-card',
     'q-form', 'q-card-section', 'q-card-actions', 'q-dialog', 'q-banner', 'q-separator', 'q-tooltip', 'q-td', 'q-chip', 'q-btn-toggle', 'q-badge']) {
     app.component(tag, defineComponent({
       inheritAttrs: false,
       setup(_props, { attrs, slots }) {
-        return () => tag === 'q-dialog' && !attrs.modelValue ? null : h(tag, attrs, [
+        return () => tag === 'q-dialog' && !(attrs.modelValue ?? attrs['model-value']) ? null : h(tag, attrs, [
           slots.default?.(),
           ...(tag === 'q-table' ? (attrs.rows as any[]).flatMap(row => slots['body-cell-actions']?.({ row }) ?? []) : []),
         ])
@@ -98,7 +104,12 @@ function mountTab(file: string, props: Record<string, unknown>, canManage = true
   return {
     find, requests, notifications, updates,
     failSave: (fail: boolean) => { rejectSave = fail },
-    click: async (label: string) => { const button = find('q-btn', label); assert.ok(button); if (!button.props.disable) button.props.onClick?.(); await nextTick() },
+    click: async (label: string) => {
+      const button = find('q-btn', label)
+      assert.ok(button)
+      if (!button.props.disable) await button.props.onClick?.()
+      await nextTick()
+    },
     input: async (label: string, value: unknown, tag = 'q-input') => {
       const input = find(tag, label); assert.ok(input); input.props['onUpdate:modelValue'](value); await nextTick()
     },
@@ -169,6 +180,33 @@ test('export removal requires the typed name and sends the version captured when
     assert.equal(denied.find('q-btn', 'Add export'), undefined)
     assert.equal(denied.find('q-btn', 'Remove'), undefined)
   } finally { denied.unmount() }
+})
+
+test('virtual cluster profile removal requires permission and confirmation', async () => {
+  const groups = [{ name: 'demo', namespace: 'demo', role: 'view' }, { name: 'analysis', namespace: 'analysis', role: 'edit' }]
+  const props = { workspaceName: 'ws-alice', vclusters: [{ name: 'vc0', groups }], volumes: [] }
+  const ui = mountTab('VClustersTab', props)
+  try {
+    await ui.click('Remove')
+    assert.ok(ui.find('q-dialog'))
+    await ui.click('Cancel')
+    assert.equal(ui.requests.length, 0)
+    await ui.click('Remove')
+    ui.failSave(true)
+    await ui.click('Remove access profile')
+    assert.ok(ui.find('q-dialog'))
+    assert.equal(ui.updates.length, 0)
+    ui.failSave(false)
+    await ui.click('Remove access profile')
+    assert.equal(Boolean(ui.find('q-dialog')), false)
+    assert.deepEqual(ui.requests.at(-1), { method: 'removeVClusterGroup', args: ['ws-alice', 'vc0', 'demo'] })
+    assert.deepEqual(Array.from(ui.updates[0][0].groups), [groups[1]])
+  } finally { ui.unmount() }
+
+  const viewer = mountTab('VClustersTab', props, false, ['VIEW_VCLUSTERS'])
+  try {
+    assert.equal(viewer.find('q-btn', 'Remove'), undefined)
+  } finally { viewer.unmount() }
 })
 
 for (const tab of [

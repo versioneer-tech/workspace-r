@@ -68,7 +68,7 @@ test('passes existing YAML and unrecognized payloads through unchanged', () => {
   }
 })
 
-test('the preview and download use the same formatted kubeconfig', async () => {
+test('the preview, download and kubectl command use the selected profile', async () => {
   const require = createRequire(import.meta.url)
   function loadComponent(filename: string, imports: Record<string, unknown>) {
     const { descriptor } = parse(readFileSync(new URL(`../src/components/${filename}`, import.meta.url), 'utf8'))
@@ -79,10 +79,12 @@ test('the preview and download use the same formatted kubeconfig', async () => {
     return exports.default
   }
   const downloads: { name: string; text: string }[] = []
+  const clipboard: string[] = []
   const credentials = loadComponent('CredentialValues.vue', {
     '@/services/formatKubeconfig': { formatKubeconfig },
     quasar: {
       useQuasar: () => ({ notify: () => {} }),
+      copyToClipboard: (text: string) => clipboard.push(text),
       exportFile: (name: string, text: string) => {
         downloads.push({ name, text })
         return true
@@ -109,11 +111,16 @@ test('the preview and download use the same formatted kubeconfig', async () => {
     const html = await renderToString(app)
     const download = actions.get('Download kubeconfig')
     assert.equal(actions.has('Copy kubeconfig'), false)
+    const copyCommand = actions.get('Copy kubectl command')
     assert.ok(download)
+    assert.ok(copyCommand)
     await download()
+    await copyCommand()
 
     const expected = formatKubeconfig(payload)
     assert.ok(html.includes(`<pre>${escapeHtml(expected)}</pre>`))
-    assert.deepEqual(downloads.pop(), { name: `ws-example.${group}.vc0.kubeconfig`, text: expected })
+    const filename = `ws-example.${group}.vc0.kubeconfig`
+    assert.deepEqual(downloads.pop(), { name: filename, text: expected })
+    assert.equal(clipboard.pop(), `kubectl --kubeconfig ./${filename} get pods`)
   }
 })

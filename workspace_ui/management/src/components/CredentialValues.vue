@@ -1,7 +1,11 @@
 <template>
   <div class="q-pa-md credential-values">
     <template v-if="kubeconfig">
-      <q-btn class="q-mb-sm" outline no-caps icon="download" label="Download kubeconfig" @click="download" />
+      <div class="row q-gutter-sm q-mb-sm">
+        <q-btn outline no-caps icon="download" label="Download kubeconfig" @click="download" />
+        <q-btn v-if="copyKubectl" outline no-caps icon="content_copy" label="Copy kubectl command"
+          @click="copy(`kubectl --kubeconfig ./${downloadName} get pods`, 'kubectl command', 'Could not copy the kubectl command.')" />
+      </div>
       <details class="q-mb-md configuration-preview">
         <summary>Show kubeconfig</summary>
         <pre>{{ kubeconfig }}</pre>
@@ -39,7 +43,7 @@ import { computed, ref } from 'vue'
 import { copyToClipboard, exportFile, useQuasar } from 'quasar'
 import { formatKubeconfig } from '@/services/formatKubeconfig'
 
-const props = defineProps<{ credentials: Record<string, string>; downloadName: string }>()
+const props = defineProps<{ credentials: Record<string, string>; downloadName: string; copyKubectl?: boolean }>()
 const $q = useQuasar()
 const visible = ref<Record<string, boolean>>({})
 const kubeconfig = computed(() => formatKubeconfig(props.credentials.kubeconfig ?? ''))
@@ -51,12 +55,12 @@ function isSecret(name: string): boolean {
   return /secret|password|token/i.test(name)
 }
 
-async function copy(value: string, name: string) {
+async function copy(value: string, name: string, failure = 'Could not copy. Select the value manually.') {
   try {
     await copyToClipboard(value)
     $q.notify({ type: 'positive', color: 'green-9', message: name + ' copied.' })
   } catch {
-    $q.notify({ type: 'negative', message: 'Could not copy. Select the value manually.' })
+    $q.notify({ type: 'negative', message: failure })
   }
 }
 

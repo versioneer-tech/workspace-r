@@ -2036,7 +2036,7 @@ async def remove_export(
     return Response(status_code=204)
 
 
-def _get_datalab_vclusters(workspace_name: str) -> tuple[Any, dict[str, Any]]:
+def _vcluster_settings(workspace_name: str, instance: str) -> tuple[Any, Any, dict[str, Any]]:
     api = _res_optional(API_DATALAB, KIND_DATALAB)
     if api is None:
         raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE, detail={"error": "provider_datalab_not_installed"})
@@ -2046,7 +2046,30 @@ def _get_datalab_vclusters(workspace_name: str) -> tuple[Any, dict[str, Any]]:
         if e.status == HTTPStatus.NOT_FOUND:
             raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="Workspace not found") from e
         raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail="Could not read virtual clusters") from e
-    return api, _to_spec_dict(datalab) or {}
+    settings = ((_to_spec_dict(datalab) or {}).get("vclusters") or {}).get(instance)
+    if settings is None:
+        raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="Virtual cluster not found")
+    return api, datalab, settings
+
+
+def _patch_vcluster_groups(api: Any, workspace_name: str, instance: str, settings: dict[str, Any], groups: list[dict[str, Any]]) -> None:
+    path = f"/spec/vclusters/{instance}"
+    try:
+        api.patch(
+            name=workspace_name,
+            namespace=current_namespace(),
+            body=[
+                {"op": "test", "path": path, "value": settings},
+                {"op": "add", "path": f"{path}/groups", "value": groups},
+            ],
+            content_type="application/json-patch+json",
+        )
+    except ApiException as e:
+        if e.status in (HTTPStatus.CONFLICT, HTTPStatus.UNPROCESSABLE_ENTITY):
+            raise HTTPException(
+                status_code=HTTPStatus.CONFLICT, detail="Virtual cluster configuration changed; reload and try again"
+            ) from e
+        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail="Could not update virtual cluster access profiles") from e
 
 
 @app.post(
@@ -2064,37 +2087,47 @@ async def create_vcluster_group(
     instance: str = Path(pattern=RESOURCE_NAME_PATTERN, max_length=30),
 ) -> VClusterGroup:
     _require_workspace_permission(request, workspace_name, UserPermission.MANAGE_VCLUSTERS)
-    api, spec = _get_datalab_vclusters(workspace_name)
-    settings = (spec.get("vclusters") or {}).get(instance)
-    if settings is None:
-        raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="Virtual cluster not found")
+    api, datalab, settings = _vcluster_settings(workspace_name, instance)
     groups = settings.get("groups") or []
     name = data.name or f"{data.namespace}-{data.role}"
     if len(name) > 30:
         name = f"{name[:21].rstrip('-')}-{hashlib.sha256(name.encode()).hexdigest()[:8]}"
     if name == "cluster-admin" or any(group.get("name") == name for group in groups):
         raise HTTPException(status_code=HTTPStatus.CONFLICT, detail="Group name already exists or is reserved")
+    if any(
+        isinstance(entry, dict) and entry.get("type") == "vcluster" and entry.get("instance") == instance and entry.get("group") == name
+        for entry in _datalab_status(datalab).get("connections") or []
+    ):
+        raise HTTPException(status_code=HTTPStatus.CONFLICT, detail="Access profile is still being removed")
     if len(groups) >= 20:
         raise HTTPException(status_code=HTTPStatus.UNPROCESSABLE_ENTITY, detail="A virtual cluster permits at most 20 declared groups")
     group = VClusterGroup(name=name, namespace=data.namespace, role=data.role)
-    path = f"/spec/vclusters/{instance}"
-    try:
-        api.patch(
-            name=workspace_name,
-            namespace=current_namespace(),
-            body=[
-                {"op": "test", "path": path, "value": settings},
-                {"op": "add", "path": f"{path}/groups", "value": [*groups, group.model_dump(exclude_none=True)]},
-            ],
-            content_type="application/json-patch+json",
-        )
-    except ApiException as e:
-        if e.status in (HTTPStatus.CONFLICT, HTTPStatus.UNPROCESSABLE_ENTITY):
-            raise HTTPException(
-                status_code=HTTPStatus.CONFLICT, detail="Virtual cluster configuration changed; reload and try again"
-            ) from e
-        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail="Could not add virtual cluster group") from e
+    _patch_vcluster_groups(api, workspace_name, instance, settings, [*groups, group.model_dump(exclude_none=True)])
     return group
+
+
+@app.delete(
+    "/workspaces/{workspace_name}/vclusters/{instance}/groups/{name}",
+    status_code=HTTPStatus.NO_CONTENT,
+    tags=["Virtual clusters"],
+    summary="Remove an additional virtual cluster access profile",
+)
+async def remove_vcluster_group(
+    request: Request,
+    workspace_name: str = workspace_path_type,
+    instance: str = Path(pattern=RESOURCE_NAME_PATTERN, max_length=63),
+    name: str = Path(pattern=RESOURCE_NAME_PATTERN, max_length=40),
+) -> Response:
+    _require_workspace_permission(request, workspace_name, UserPermission.MANAGE_VCLUSTERS)
+    if name == "cluster-admin":
+        raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="Additional access profile not found")
+    api, _, settings = _vcluster_settings(workspace_name, instance)
+    groups = settings.get("groups") or []
+    remaining = [group for group in groups if group.get("name") != name]
+    if len(remaining) == len(groups):
+        raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="Additional access profile not found")
+    _patch_vcluster_groups(api, workspace_name, instance, settings, remaining)
+    return Response(status_code=HTTPStatus.NO_CONTENT)
 
 
 def _volume_inventory(datalab: Any) -> VolumeInventory:

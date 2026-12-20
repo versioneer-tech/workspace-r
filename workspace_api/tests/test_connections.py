@@ -506,12 +506,39 @@ def test_storage_s3_field_cannot_export_oauth_secret_alias(client, connection_wo
     assert all(call.args[0] != "ws-alice-oauth-client" for call in connection_workspace.read_secret.call_args_list)
 
 
-@pytest.mark.parametrize("change", ["removed", "namespace", "role", "hibernated"])
+def test_removing_profile_blocks_new_credentials_before_status_catches_up(client, connection_workspace, monkeypatch):
+    datalab = connection_workspace.datalab
+    settings = datalab.spec["vclusters"]["vc0"]
+    remaining = {"name": "other", "namespace": "other", "role": "view"}
+    settings["groups"].append(remaining)
+    api = mock.Mock()
+    api.get.return_value = datalab
+    monkeypatch.setattr(views, "_res_optional", lambda _api, kind: api if kind == views.KIND_DATALAB else None)
+
+    response = client.delete("/workspaces/ws-alice/vclusters/vc0/groups/demo", headers=headers("ws_admin"))
+    assert response.status_code == 204
+    patch = api.patch.call_args.kwargs
+    assert patch["content_type"] == "application/json-patch+json"
+    assert patch["body"] == [
+        {"op": "test", "path": "/spec/vclusters/vc0", "value": settings},
+        {"op": "add", "path": "/spec/vclusters/vc0/groups", "value": [remaining]},
+    ]
+    datalab.spec["vclusters"]["vc0"] = {**settings, "groups": patch["body"][1]["value"]}
+
+    response = client.get(
+        "/workspaces/ws-alice?resolve_connections=vcluster:vclusters.vc0.demo", headers=headers("ws_access", "vclusters_vc0_demo")
+    )
+    assert response.status_code == 200
+    profile = next(entry for entry in response.json()["datalab"]["connections"] if entry["name"] == "vclusters.vc0.demo")
+    assert profile["resolution_error"] == "profile_not_permitted"
+    assert "credentials" not in profile
+    connection_workspace.read_secret.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["namespace", "role", "hibernated"])
 def test_stale_profile_status_does_not_resolve_credentials(client, connection_workspace, change):
     settings = connection_workspace.datalab.spec["vclusters"]["vc0"]
-    if change == "removed":
-        settings["groups"].clear()
-    elif change == "hibernated":
+    if change == "hibernated":
         settings["hibernated"] = True
     else:
         settings["groups"][0][change] = "different"

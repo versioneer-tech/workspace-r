@@ -34,6 +34,10 @@ export async function createVClusterGroup(workspaceName: string, instance: strin
   return response.data
 }
 
+export async function removeVClusterGroup(workspaceName: string, instance: string, name: string): Promise<void> {
+  await axios.delete(`/workspaces/${encodeURIComponent(workspaceName)}/vclusters/${encodeURIComponent(instance)}/groups/${encodeURIComponent(name)}`)
+}
+
 export async function getWorkspaceForManagement(workspaceName: string): Promise<Workspace> {
   const response = await axios.get<Workspace>(`/workspaces/${encodeURIComponent(workspaceName)}`, {
     params: { view: 'management', resolve_connections: 'none' },
