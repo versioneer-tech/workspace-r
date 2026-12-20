@@ -12,11 +12,11 @@
           <div v-if="connection.bucket" class="text-caption q-px-sm">Bucket: {{ connection.bucket }}</div>
           <div v-if="connection.expiration" class="text-caption q-px-sm">Expires: {{ connection.expiration }}</div>
           <CredentialValues v-if="connection.ready && connection.credentials" :credentials="connection.credentials"
-            :download-name="downloadName(connection)" :copy-kubectl="connection.type === 'vcluster'" />
+            :download-name="downloadName(connection)" />
           <div v-else class="q-pa-md text-grey-7">{{ unavailableMessage(connection) }}</div>
-          <div v-if="connection.type === 'vcluster' && connection.endpoint" class="connection-endpoint q-px-md q-pb-md">
-            {{ connection.endpoint }}
-          </div>
+          <VClusterEndpoint v-if="connection.type === 'vcluster'" :endpoint="connection.endpoint"
+            :download-name="connection.ready && connection.credentials?.kubeconfig ? downloadName(connection) : undefined"
+            :token-scope="tokenScope(connection)" />
         </q-item-section>
       </q-item>
       <q-expansion-item v-else dense dense-toggle toggle-aria-label="">
@@ -49,12 +49,11 @@
         v-if="connection.ready && connection.credentials"
         :credentials="connection.credentials"
         :download-name="downloadName(connection)"
-        :copy-kubectl="connection.type === 'vcluster'"
       />
       <div v-else class="q-pa-md text-grey-7">{{ unavailableMessage(connection) }}</div>
-      <div v-if="connection.type === 'vcluster' && connection.endpoint" class="connection-endpoint q-px-md q-pb-md">
-        {{ connection.endpoint }}
-      </div>
+      <VClusterEndpoint v-if="connection.type === 'vcluster'" :endpoint="connection.endpoint"
+        :download-name="connection.ready && connection.credentials?.kubeconfig ? downloadName(connection) : undefined"
+        :token-scope="tokenScope(connection)" />
     </q-expansion-item>
     </template>
   </q-list>
@@ -63,6 +62,7 @@
 <script setup lang="ts">
 import type { Connection } from '@/models/models'
 import CredentialValues from '@/components/CredentialValues.vue'
+import VClusterEndpoint from '@/components/VClusterEndpoint.vue'
 
 const props = defineProps<{ connections: Connection[]; workspaceName: string; flat?: boolean }>()
 
@@ -71,6 +71,12 @@ function downloadName(connection: Connection): string {
     ? `${props.workspaceName}.${connection.group}.${connection.instance}`
     : `${props.workspaceName}-${connection.type}-${connection.name}`
   return name.replace(/[^a-zA-Z0-9._-]/g, '-') + '.kubeconfig'
+}
+
+function tokenScope(connection: Connection): string | undefined {
+  if (connection.type === 'vcluster' && connection.instance && connection.group && connection.group !== 'cluster-admin') {
+    return `${props.workspaceName}:vclusters_${connection.instance}_${connection.group}`
+  }
 }
 
 function unavailableMessage(connection: Connection): string {

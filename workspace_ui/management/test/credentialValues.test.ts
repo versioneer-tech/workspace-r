@@ -14,7 +14,7 @@ import { formatKubeconfig } from '../src/services/formatKubeconfig.ts'
 
 const source = '# Synthetic helper <source>\nif True:\n    print("ready")\n\n    print("done")'
 
-function kubeconfig(source: string, tokenOnly: boolean) {
+function kubeconfig(source: string, tokenOnly: boolean, tokenFile?: string) {
   const identity = tokenOnly ? 'demo' : 'cluster-admin'
   return {
     apiVersion: 'v1',
@@ -38,7 +38,8 @@ function kubeconfig(source: string, tokenOnly: boolean) {
             'ws-example',
             '--scope',
             'ws-example:vclusters_vc0_' + identity,
-            ...(tokenOnly ? ['--token-only', '--access-token-file', './task-token'] : []),
+            ...(tokenOnly ? ['--token-only'] : []),
+            ...(tokenFile ? ['--access-token-file', tokenFile] : []),
           ],
         },
       },
@@ -53,7 +54,7 @@ function kubeconfig(source: string, tokenOnly: boolean) {
 test('formats interactive and token-only kubeconfigs without changing fields or arguments', () => {
   for (const tokenOnly of [false, true]) {
     for (const [ending, indicator] of [['', '|-'], ['\n', '|'], ['\n\n', '|+']]) {
-      const original = kubeconfig(source + ending, tokenOnly)
+      const original = kubeconfig(source + ending, tokenOnly, tokenOnly ? './task-token' : undefined)
       const formatted = formatKubeconfig(JSON.stringify(original))
 
       assert.equal(formatted.split('\n').find((line) => line.trimStart().startsWith('- |'))?.trim(), '- ' + indicator)
@@ -80,32 +81,36 @@ test('the preview, download and kubectl command use the selected profile', async
   }
   const downloads: { name: string; text: string }[] = []
   const clipboard: string[] = []
+  const quasar = {
+    useQuasar: () => ({ notify: () => {} }),
+    copyToClipboard: (text: string) => clipboard.push(text),
+    exportFile: (name: string, text: string) => {
+      downloads.push({ name, text })
+      return true
+    },
+  }
   const credentials = loadComponent('CredentialValues.vue', {
     '@/services/formatKubeconfig': { formatKubeconfig },
-    quasar: {
-      useQuasar: () => ({ notify: () => {} }),
-      copyToClipboard: (text: string) => clipboard.push(text),
-      exportFile: (name: string, text: string) => {
-        downloads.push({ name, text })
-        return true
-      },
-    },
+    quasar,
   })
   const list = loadComponent('ConnectionList.vue', {
     '@/components/CredentialValues.vue': { default: credentials },
+    '@/components/VClusterEndpoint.vue': { default: loadComponent('VClusterEndpoint.vue', { quasar }) },
   })
   for (const [group, tokenOnly] of [['cluster-admin', false], ['demo', true]] as const) {
     const payload = JSON.stringify(kubeconfig(source + '\n', tokenOnly))
     const app = createSSRApp(list, {
       workspaceName: 'ws-example',
-      connections: [{ name: `vclusters.vc0.${group}`, type: 'vcluster', ready: true, instance: 'vc0', group, credentials: { kubeconfig: payload } }],
+      connections: [{ name: `vclusters.vc0.${group}`, type: 'vcluster', ready: true, instance: 'vc0', group,
+        endpoint: 'https://vc.example.org/.vc0', credentials: { kubeconfig: payload } }],
     })
     for (const tag of ['q-list', 'q-item', 'q-item-section', 'q-expansion-item', 'q-badge', 'q-input', 'q-tooltip']) {
       app.component(tag, defineComponent({ setup: (_props, { slots }) => () => h('div', slots.default?.()) }))
     }
     const actions = new Map<string, () => void | Promise<void>>()
-    app.component('q-btn', (props: { label: string; onClick: () => void | Promise<void> }) => {
-      actions.set(props.label, props.onClick)
+    app.component('q-btn', (props: { label?: string; 'aria-label'?: string; onClick: () => void | Promise<void> }) => {
+      const label = props.label ?? props['aria-label']
+      if (label) actions.set(label, props.onClick)
       return null
     })
     const html = await renderToString(app)
@@ -119,8 +124,11 @@ test('the preview, download and kubectl command use the selected profile', async
 
     const expected = formatKubeconfig(payload)
     assert.ok(html.includes(`<pre>${escapeHtml(expected)}</pre>`))
+    assert.equal(html.includes('https://workspace-r.versioneer.at/latest/workspace-tokens/#agent-access'), tokenOnly)
+    assert.equal(html.includes(`<code>ws-example:vclusters_vc0_${group}</code>`), tokenOnly)
     const filename = `ws-example.${group}.vc0.kubeconfig`
     assert.deepEqual(downloads.pop(), { name: filename, text: expected })
-    assert.equal(clipboard.pop(), `kubectl --kubeconfig ./${filename} get pods`)
+    const tokenFile = tokenOnly ? 'DATALAB_ACCESS_TOKEN_FILE="/path/to/profile.token" ' : ''
+    assert.equal(clipboard.pop(), `${tokenFile}kubectl --kubeconfig ./${filename} get pods`)
   }
 })
