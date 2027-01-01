@@ -27,7 +27,7 @@ repos:
         args: [--disable, MD013, MD024, --]
 
   - repo: https://github.com/hadolint/hadolint
-    rev: 2eece55955ced00200be9729e9728cb7dacca505 # frozen: v2.15.1
+    rev: d388fb4a81d240029b25d3c36eb8bccba22ddf5f # frozen: v2.18.0
     hooks:
       - id: hadolint-docker
         entry: ghcr.io/hadolint/hadolint:v2.15.1-alpine@sha256:a1d49ae1a4e83c1dbad26b8c1ad7588c8bd1e04f4866b34ad3cac50335198552 hadolint
